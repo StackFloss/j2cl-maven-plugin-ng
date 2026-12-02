@@ -179,8 +179,21 @@ Tasks run in parallel on virtual threads (Java 21+). Each dependency's `.success
 | `webdriver` | `htmlunit` | — | Browser driver: `htmlunit` or `chrome` |
 | `checkAssertions` | `true` | — | Enable assertion checks |
 | `testTimeout` | `60` | `j2cl.test.timeout` | Test timeout in seconds |
+| `testChunks` | `true` | `j2cl.test.chunks` | Compile all tests in one Closure run (see below); `false` compiles each test class separately |
 | `skipTests` | `false` | `skipTests` | Skip test execution (compilation still runs) |
 | `skip` | `false` | `maven.test.skip` | Skip the test goal entirely |
+
+#### Test compilation
+
+By default the `test` goal compiles every discovered test class in **one** Closure Compiler run
+split into chunks: `test-common.js` holds all shared code (JRE, dependencies, test classes) and each
+`test-<TestClass>.js` only starts that class's test suite. Each test still runs on its own page,
+which loads both scripts. Parsing and optimization happen once instead of once per test class, which
+matters most with `ADVANCED_OPTIMIZATIONS`: a suite of 82 test classes went from about 41 minutes
+to under a minute of Closure compilation.
+
+Set `testChunks` to `false` (or pass `-Dj2cl.test.chunks=false`) to compile each test class in its
+own Closure run, as earlier versions did.
 
 ### `watch` Parameters
 

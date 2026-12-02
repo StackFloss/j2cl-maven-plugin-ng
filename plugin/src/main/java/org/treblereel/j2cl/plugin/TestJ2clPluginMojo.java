@@ -38,6 +38,7 @@ import com.google.javascript.jscomp.CompilationLevel;
 import com.google.javascript.jscomp.Compiler;
 import com.google.javascript.jscomp.CompilerOptions;
 import com.google.javascript.jscomp.DependencyOptions;
+import com.google.javascript.jscomp.JSChunk;
 import com.google.javascript.jscomp.JSError;
 import com.google.javascript.jscomp.Result;
 import com.google.javascript.jscomp.SourceFile;
@@ -115,6 +116,14 @@ public class TestJ2clPluginMojo extends AbstractJ2clPluginMojo {
 
     @Parameter(defaultValue = "ECMASCRIPT5", property = "languageOut")
     protected String languageOut;
+
+    /**
+     * Compile all tests in one Closure run, emitting a shared chunk plus one small chunk per test,
+     * instead of one full Closure compilation per test class. Set to {@code false} to fall back to
+     * per-test compilation.
+     */
+    @Parameter(defaultValue = "true", property = "j2cl.test.chunks")
+    protected boolean testChunks;
 
     private static final PathMatcher JS_SOURCES = p -> p.getFileName().toString().endsWith(".js");
     private static final PathMatcher NATIVE_JS = p -> p.getFileName().toString().endsWith(".native.js");
@@ -487,6 +496,11 @@ public class TestJ2clPluginMojo extends AbstractJ2clPluginMojo {
             throw new MojoExecutionException("Failed to transpile test dependencies", e);
         }
 
+        if (testChunks) {
+            compileClosureTestsChunked(testDep, buildLog, buildConfig, generatedTests, bytecodeOutput, outputDir, allDeps);
+            return;
+        }
+
         for (String generatedTest : generatedTests) {
             String testFilePathWithoutSuffix = generatedTest.substring(0, generatedTest.length() - 3);
             String testClass = testFilePathWithoutSuffix.replace("/", ".");
@@ -528,6 +542,83 @@ public class TestJ2clPluginMojo extends AbstractJ2clPluginMojo {
 
             } catch (IOException e) {
                 throw new MojoExecutionException("Failed to compile test: " + testClass, e);
+            }
+        }
+    }
+
+    /**
+     * Compiles every test in a single Closure run: one shared chunk with all common code and one
+     * small chunk per test that only starts that test's suite. Each test page loads both scripts.
+     */
+    private void compileClosureTestsChunked(TestReactorDependency testDep, BuildLog buildLog, BuildConfig buildConfig,
+                                            String[] generatedTests, Path bytecodeOutput,
+                                            Path outputDir, List<Dependency> allDeps) throws MojoExecutionException {
+        String base = initialScriptFilename.substring(0, initialScriptFilename.lastIndexOf(".js"));
+        String commonScriptFilename = base + "-common.js";
+        long started = System.nanoTime();
+        Path workDir = null;
+        try {
+            workDir = Files.createTempDirectory("j2cl-test-chunks");
+            Path emptyDir = Files.createDirectories(workDir.resolve("common"));
+            Path suitesDir = Files.createDirectories(workDir.resolve("suites"));
+
+            JSChunk common = new JSChunk("common");
+            for (SourceFile input : collectJsSources(outputDir, testDep, allDeps, emptyDir, buildConfig)) {
+                common.add(input);
+            }
+
+            List<JSChunk> chunks = new ArrayList<>();
+            chunks.add(common);
+            Map<JSChunk, String> chunkToTestClass = new java.util.LinkedHashMap<>();
+            for (String generatedTest : generatedTests) {
+                String testFilePathWithoutSuffix = generatedTest.substring(0, generatedTest.length() - 3);
+                String testClass = testFilePathWithoutSuffix.replace("/", ".");
+                Path testSuiteFile = bytecodeOutput.resolve(testFilePathWithoutSuffix + ".testsuite");
+                requireTestArtifact(testSuiteFile, testClass);
+                Path testJsFile = suitesDir.resolve(testFilePathWithoutSuffix + ".js");
+                Files.createDirectories(testJsFile.getParent());
+                Files.copy(testSuiteFile, testJsFile, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+
+                JSChunk chunk = new JSChunk("test" + chunkToTestClass.size());
+                chunk.add(SourceFile.fromFile(testJsFile.toString()));
+                chunk.addDependency(common);
+                chunks.add(chunk);
+                chunkToTestClass.put(chunk, testClass);
+            }
+
+            List<SourceFile> externs = loadExterns();
+            collectDependencyExterns(outputDir, testDep, allDeps, externs);
+            CompilerOptions options = createClosureOptions(commonScriptFilename);
+
+            buildLog.info("Compiling " + generatedTests.length + " test(s) in one Closure run");
+            Compiler compiler = new ClosureCompiler();
+            Result result = compiler.compileChunks(externs, chunks, options);
+            if (!result.success) {
+                for (JSError e : result.errors) {
+                    buildLog.error(e.toString());
+                }
+                throw new MojoExecutionException("Closure compilation of tests failed");
+            }
+
+            Path webapp = Paths.get(webappDirectory);
+            Path commonPath = webapp.resolve(commonScriptFilename);
+            Files.createDirectories(commonPath.getParent());
+            Files.writeString(commonPath, compiler.toSource(common), StandardCharsets.UTF_8);
+            String commonName = commonPath.getFileName().toString();
+
+            for (Map.Entry<JSChunk, String> entry : chunkToTestClass.entrySet()) {
+                Path outputJsPath = webapp.resolve(base + "-" + entry.getValue() + ".js");
+                Files.createDirectories(outputJsPath.getParent());
+                Files.writeString(outputJsPath, compiler.toSource(entry.getKey()), StandardCharsets.UTF_8);
+                generateTestHtml(outputJsPath, List.of(commonName, outputJsPath.getFileName().toString()));
+            }
+            buildLog.info(String.format("Compiled %d test(s) in %.1fs",
+                    generatedTests.length, (System.nanoTime() - started) / 1e9));
+        } catch (IOException e) {
+            throw new MojoExecutionException("Failed to compile tests", e);
+        } finally {
+            if (workDir != null) {
+                FileUtils.deleteDirectoryRecursive(workDir);
             }
         }
     }
@@ -744,12 +835,30 @@ public class TestJ2clPluginMojo extends AbstractJ2clPluginMojo {
         return options;
     }
 
+    /** Replaces the template's single test script tag with one tag per script, in load order. */
+    static String renderTestHtml(String template, List<String> scriptFileNames) {
+        String scriptTag = "<script src='<TEST_SCRIPT>' type='text/javascript'></script>";
+        if (!template.contains(scriptTag)) {
+            throw new IllegalStateException("junit.html must contain " + scriptTag);
+        }
+        StringBuilder tags = new StringBuilder();
+        for (String name : scriptFileNames) {
+            if (tags.length() > 0) {
+                tags.append('\n');
+            }
+            tags.append(scriptTag.replace("<TEST_SCRIPT>", name));
+        }
+        return template.replace(scriptTag, tags.toString());
+    }
+
     private void generateTestHtml(Path outputJsPath, String testScriptFilename) throws IOException {
+        generateTestHtml(outputJsPath, List.of(Paths.get(testScriptFilename).getFileName().toString()));
+    }
+
+    private void generateTestHtml(Path outputJsPath, List<String> scriptFileNames) throws IOException {
         try (InputStream is = TestJ2clPluginMojo.class.getResourceAsStream("/junit.html");
              InputStreamReader reader = new InputStreamReader(is, StandardCharsets.UTF_8)) {
-            String template = CharStreams.toString(reader);
-            String jsFileName = Paths.get(testScriptFilename).getFileName().toString();
-            String html = template.replace("<TEST_SCRIPT>", jsFileName);
+            String html = renderTestHtml(CharStreams.toString(reader), scriptFileNames);
 
             Path htmlPath = outputJsPath.resolveSibling(
                     outputJsPath.getFileName().toString().replace(".js", ".html"));
