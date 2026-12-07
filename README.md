@@ -93,9 +93,12 @@ Transpiles test Java sources to JavaScript and runs them in a headless browser.
 Watch mode — monitors source files for changes and automatically rebuilds the project.
 
 - **Phase**: not bound to any phase (invoked manually)
-- **Dependency resolution**: `COMPILE_PLUS_RUNTIME`
+- **Dependency resolution**: `COMPILE_PLUS_RUNTIME` (collection only)
 - Watches all source directories, including reactor modules
-- 200ms debounce before triggering a rebuild
+- Uses native file events on macOS (FSEvents, through [directory-watcher](https://github.com/gmethvin/directory-watcher)),
+  where the JDK watch service polls; if they are unavailable it falls back to polling with a warning
+- Builds once no file has changed for 200ms, so a checkout or "save all" ends up in one rebuild
+- Edits made during the initial compilation are rebuilt right after it
 - Uses `SIMPLE_OPTIMIZATIONS` and enables sourcemaps by default
 
 ```bash
@@ -120,6 +123,8 @@ so compile it once before starting watch.
 
 Watch picks up edits to files and new Java packages in the source and resource directories that exist when it
 starts. Restart it after adding a source or resource directory, a module, or after changing a `pom.xml`.
+A watched directory that is deleted is no longer watched, even when it is created again: watch warns about it,
+and fails once no watched directory is left.
 
 ---
 

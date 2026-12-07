@@ -2,15 +2,8 @@ package org.treblereel.j2cl.plugin;
 
 import java.io.File;
 import java.io.IOException;
-import java.nio.file.FileSystems;
-import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.SimpleFileVisitor;
-import java.nio.file.WatchEvent;
-import java.nio.file.WatchKey;
-import java.nio.file.WatchService;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -19,6 +12,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 import org.apache.maven.artifact.Artifact;
@@ -56,11 +50,6 @@ import org.treblereel.j2cl.plugin.task.TaskInput;
 import org.treblereel.j2cl.plugin.task.WasmFinalTask;
 import org.treblereel.j2cl.plugin.tools.JavacInternals;
 import org.treblereel.j2cl.plugin.xbt.XtbResolver;
-
-import static java.nio.file.StandardWatchEventKinds.ENTRY_CREATE;
-import static java.nio.file.StandardWatchEventKinds.ENTRY_DELETE;
-import static java.nio.file.StandardWatchEventKinds.ENTRY_MODIFY;
-import static java.nio.file.StandardWatchEventKinds.OVERFLOW;
 
 /**
  * Compiles the J2CL applications of the reactor and recompiles them when their sources, or the sources of their
@@ -348,6 +337,61 @@ public class WatchJ2clPluginMojo extends AbstractJ2clPluginMojo {
     }
 
     void doWatch(List<WatchTarget> targets, BuildLog buildLog) {
+        Set<Path> uniqueSourcePaths = new LinkedHashSet<>();
+        Set<String> visitedModules = new HashSet<>();
+        for (WatchTarget target : targets) {
+            List<Path> paths = new ArrayList<>(target.root().getWatchSourcePaths());
+            collectReactorSourcePaths(target.root(), paths, visitedModules);
+            uniqueSourcePaths.addAll(paths);
+        }
+        List<Path> sourcePaths = uniqueSourcePaths.stream().map(p -> p.toAbsolutePath().normalize())
+                .distinct().toList();
+        if (sourcePaths.isEmpty()) {
+            compileInitially(targets, buildLog);
+            buildLog.warn("No source directories to watch");
+            return;
+        }
+
+        // Only roots that exist when watch starts are watched: new roots and POM changes need a restart.
+        // Watching starts before the initial compilation, so that edits made while it runs are built after it.
+        try (ChangeWatcher watcher = ChangeWatcher.start(sourcePaths, buildLog::warn)) {
+            BlockingQueue<Path> changes = watcher.changes();
+            compileInitially(targets, buildLog);
+            sourcePaths.stream().filter(Files::exists).forEach(root -> buildLog.info("Watching: " + root));
+
+            buildLog.info("Watching for changes... (press Ctrl+C to stop)");
+
+            while (true) {
+                Set<String> changedFiles = new LinkedHashSet<>();
+                collect(changes.take(), sourcePaths, changedFiles);
+                collectUntilQuiet(changes, sourcePaths, changedFiles);
+
+                if (changedFiles.isEmpty()) {
+                    continue;
+                }
+
+                logChangedFiles(buildLog, changedFiles);
+
+                Set<String> pendingChanges = rebuildAndMonitor(targets, buildLog, changedFiles, changes, sourcePaths);
+
+                while (!pendingChanges.isEmpty()) {
+                    logChangedFiles(buildLog, pendingChanges);
+                    pendingChanges = rebuildAndMonitor(targets, buildLog, pendingChanges, changes, sourcePaths);
+                }
+            }
+        } catch (InterruptedException e) {
+            buildLog.info("Watch interrupted, stopping.");
+            Thread.currentThread().interrupt();
+        } catch (WatchStoppedException e) {
+            // The watcher has already reported why.
+            throw new IllegalStateException("File watching stopped; restart watch.", e);
+        } catch (IOException e) {
+            buildLog.error("Watch service error: " + e.getMessage());
+            throw new RuntimeException("Watch service failed", e);
+        }
+    }
+
+    private void compileInitially(List<WatchTarget> targets, BuildLog buildLog) {
         for (WatchTarget target : targets) {
             buildLog.info(targets.size() > 1
                     ? "Running initial compilation of " + target.name() + "..." : "Running initial compilation...");
@@ -363,74 +407,6 @@ public class WatchJ2clPluginMojo extends AbstractJ2clPluginMojo {
                 buildLog.error("Initial compilation failed: " + e.getMessage());
             }
         }
-
-        Set<Path> uniqueSourcePaths = new LinkedHashSet<>();
-        Set<String> visitedModules = new HashSet<>();
-        for (WatchTarget target : targets) {
-            List<Path> paths = new ArrayList<>(target.root().getWatchSourcePaths());
-            collectReactorSourcePaths(target.root(), paths, visitedModules);
-            uniqueSourcePaths.addAll(paths);
-        }
-        List<Path> sourcePaths = new ArrayList<>(uniqueSourcePaths);
-        if (sourcePaths.isEmpty()) {
-            buildLog.warn("No source directories to watch");
-            return;
-        }
-
-        try (WatchService watcher = FileSystems.getDefault().newWatchService()) {
-            Map<WatchKey, Path> keyToDir = new HashMap<>();
-            Set<String> registered = new HashSet<>();
-            for (WatchTarget target : targets) {
-                registerReactorSources(target.root(), watcher, keyToDir, registered);
-            }
-            sourcePaths.forEach(root -> buildLog.info("Watching: " + root));
-
-            buildLog.info("Watching for changes... (press Ctrl+C to stop)");
-
-            while (true) {
-                WatchKey key = watcher.take();
-                Path dir = keyToDir.get(key);
-                if (dir == null) {
-                    key.cancel();
-                    continue;
-                }
-
-                Set<String> changedFiles = new LinkedHashSet<>();
-                drainEvents(key, dir, changedFiles, watcher, keyToDir, sourcePaths);
-
-                Thread.sleep(200);
-                WatchKey extraKey;
-                while ((extraKey = watcher.poll()) != null) {
-                    Path extraDir = keyToDir.get(extraKey);
-                    if (extraDir != null) {
-                        drainEvents(extraKey, extraDir, changedFiles, watcher, keyToDir, sourcePaths);
-                    } else {
-                        extraKey.cancel();
-                    }
-                }
-
-                if (changedFiles.isEmpty()) {
-                    continue;
-                }
-
-                logChangedFiles(buildLog, changedFiles);
-
-                Set<String> pendingChanges = rebuildAndMonitor(
-                        targets, buildLog, changedFiles, watcher, keyToDir, sourcePaths);
-
-                while (!pendingChanges.isEmpty()) {
-                    logChangedFiles(buildLog, pendingChanges);
-                    pendingChanges = rebuildAndMonitor(
-                            targets, buildLog, pendingChanges, watcher, keyToDir, sourcePaths);
-                }
-            }
-        } catch (InterruptedException e) {
-            buildLog.info("Watch interrupted, stopping.");
-            Thread.currentThread().interrupt();
-        } catch (IOException e) {
-            buildLog.error("Watch service error: " + e.getMessage());
-            throw new RuntimeException("Watch service failed", e);
-        }
     }
 
     private void logChangedFiles(BuildLog buildLog, Set<String> changedFiles) {
@@ -442,44 +418,36 @@ public class WatchJ2clPluginMojo extends AbstractJ2clPluginMojo {
     }
 
     Set<String> rebuildAndMonitor(ReactorDependency project, BuildContext buildContext,
-                                          BuildLog buildLog, Set<String> changedFiles,
-                                          WatchService watcher, Map<WatchKey, Path> keyToDir, List<Path> sourcePaths)
+                                  BuildLog buildLog, Set<String> changedFiles,
+                                  BlockingQueue<Path> changes, List<Path> sourcePaths)
             throws InterruptedException {
         return rebuildAndMonitor(List.of(new WatchTarget(project, buildContext)), buildLog, changedFiles,
-                watcher, keyToDir, sourcePaths);
+                changes, sourcePaths);
     }
 
     Set<String> rebuildAndMonitor(List<WatchTarget> targets, BuildLog buildLog, Set<String> changedFiles,
-                                  WatchService watcher, Map<WatchKey, Path> keyToDir, List<Path> sourcePaths)
+                                  BlockingQueue<Path> changes, List<Path> sourcePaths)
             throws InterruptedException {
         Thread buildThread = Thread.ofVirtual().name("j2cl-rebuild").start(() ->
                 rebuild(targets, buildLog, changedFiles));
 
         Set<String> pendingChanges = new LinkedHashSet<>();
-        while (buildThread.isAlive()) {
-            WatchKey pendingKey = watcher.poll(200, TimeUnit.MILLISECONDS);
-            if (pendingKey != null) {
-                Path pendingDir = keyToDir.get(pendingKey);
-                if (pendingDir != null) {
-                    drainEvents(pendingKey, pendingDir, pendingChanges, watcher, keyToDir, sourcePaths);
-                } else {
-                    pendingKey.cancel();
+        try {
+            while (buildThread.isAlive()) {
+                Path changed = changes.poll(200, TimeUnit.MILLISECONDS);
+                if (changed != null) {
+                    collect(changed, sourcePaths, pendingChanges);
                 }
             }
+        } catch (WatchStoppedException e) {
+            // The goal is about to fail: the build must not outlive it.
+            buildThread.join();
+            throw e;
         }
         buildThread.join();
 
-        // Drain events queued at the end of the build as well.
-        Thread.sleep(200);
-        WatchKey staleKey;
-        while ((staleKey = watcher.poll()) != null) {
-            Path staleDir = keyToDir.get(staleKey);
-            if (staleDir != null) {
-                drainEvents(staleKey, staleDir, pendingChanges, watcher, keyToDir, sourcePaths);
-            } else {
-                staleKey.cancel();
-            }
-        }
+        // Collect the events queued at the end of the build as well.
+        collectUntilQuiet(changes, sourcePaths, pendingChanges);
 
         // These are new events, even when their paths also triggered the current build.
         // Dropping matching paths would lose edits made after the compiler read the file.
@@ -631,61 +599,37 @@ public class WatchJ2clPluginMojo extends AbstractJ2clPluginMojo {
         }
     }
 
-    private void registerReactorSources(ReactorDependency dep, WatchService watcher,
-                                        Map<WatchKey, Path> keyToDir, Set<String> visited) throws IOException {
-        if (!visited.add(dep.key())) return;
-        // Only roots that exist when watch starts are watched: new roots and POM changes need a restart.
-        for (Path source : dep.getWatchSourcePaths()) {
-            Path root = source.toAbsolutePath().normalize();
-            if (Files.isDirectory(root)) {
-                registerRecursive(watcher, root, keyToDir);
-            } else if (Files.isRegularFile(root) && root.getParent() != null) {
-                // A single file (POM, filter, translation) is watched through its directory; drainEvents keeps
-                // only the events for the file itself.
-                Path parent = root.getParent();
-                keyToDir.put(parent.register(watcher, ENTRY_CREATE, ENTRY_MODIFY, ENTRY_DELETE), parent);
-            }
-        }
-        for (Dependency child : dep.getDependencies()) {
-            if (child instanceof ReactorDependency reactorChild) {
-                registerReactorSources(reactorChild, watcher, keyToDir, visited);
-            }
+    /** A change has to be followed by this many milliseconds without another one before it is built. */
+    private static final long QUIET_MILLIS = 200;
+    /** The longest wait for a quiet period: a generator that never stops writing must not postpone builds forever. */
+    private static final long MAX_SETTLE_MILLIS = 5_000;
+
+    /** Thrown when the watcher reports that it no longer watches. */
+    static final class WatchStoppedException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+    }
+
+    /**
+     * Collects changes until none arrives for the quiet period, so that a write of several files (a checkout,
+     * "save all", a generator) ends up in one build instead of a build of a half-written tree.
+     */
+    static void collectUntilQuiet(BlockingQueue<Path> changes, List<Path> sourcePaths,
+                                          Set<String> changedFiles) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(MAX_SETTLE_MILLIS);
+        Path changed;
+        while (System.nanoTime() < deadline
+                && (changed = changes.poll(QUIET_MILLIS, TimeUnit.MILLISECONDS)) != null) {
+            collect(changed, sourcePaths, changedFiles);
         }
     }
 
-    private void registerRecursive(WatchService watcher, Path root, Map<WatchKey, Path> keyToDir) throws IOException {
-        Files.walkFileTree(root, new SimpleFileVisitor<>() {
-            @Override
-            public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
-                WatchKey key = dir.register(watcher, ENTRY_CREATE, ENTRY_MODIFY, ENTRY_DELETE);
-                keyToDir.put(key, dir);
-                return FileVisitResult.CONTINUE;
-            }
-        });
-    }
-
-    private void drainEvents(WatchKey key, Path dir, Set<String> changedFiles,
-                             WatchService watcher, Map<WatchKey, Path> keyToDir, List<Path> sourcePaths) {
-        for (WatchEvent<?> event : key.pollEvents()) {
-            WatchEvent.Kind<?> kind = event.kind();
-            if (kind == OVERFLOW) continue;
-
-            @SuppressWarnings("unchecked")
-            Path name = ((WatchEvent<Path>) event).context();
-            Path child = dir.resolve(name).toAbsolutePath().normalize();
-            if (sourcePaths.stream().map(p -> p.toAbsolutePath().normalize())
-                    .noneMatch(child::startsWith)) continue;
-            changedFiles.add(child.toString());
-
-            if (kind == ENTRY_CREATE && Files.isDirectory(child)) {
-                // A new package inside a watched root.
-                try {
-                    registerRecursive(watcher, child, keyToDir);
-                } catch (IOException ignored) {}
-            }
+    /** Keeps a changed path that lies under a watched root, or is a watched file. */
+    private static void collect(Path changed, List<Path> sourcePaths, Set<String> changedFiles) {
+        if (changed == ChangeWatcher.STOPPED) {
+            throw new WatchStoppedException();
         }
-        if (!key.reset()) {
-            keyToDir.remove(key);
+        Path path = changed.toAbsolutePath().normalize();
+        if (sourcePaths.stream().anyMatch(path::startsWith)) {
+            changedFiles.add(path.toString());
         }
-    }
-}
+    }}

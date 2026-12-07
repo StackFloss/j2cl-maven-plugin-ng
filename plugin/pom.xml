@@ -31,6 +31,7 @@
         <maven-plugin-annotations.version>3.15.2</maven-plugin-annotations.version>
         <maven-resolver-api.version>1.9.27</maven-resolver-api.version>
         <turbine.version>0.14.0</turbine.version>
+        <directory-watcher.version>0.19.1</directory-watcher.version>
         <plexus-utils.version>3.6.2</plexus-utils.version>
         <protobuf.version>4.36.1</protobuf.version>
         <junit-jupiter.version>5.14.4</junit-jupiter.version>
@@ -40,6 +41,12 @@
     </properties>
 
     <dependencies>
+        <dependency>
+            <!-- Native file events on macOS, where the JDK WatchService polls every two seconds. -->
+            <groupId>io.methvin</groupId>
+            <artifactId>directory-watcher</artifactId>
+            <version>${directory-watcher.version}</version>
+        </dependency>
         <dependency>
             <groupId>org.apache.maven.shared</groupId>
             <artifactId>maven-filtering</artifactId>
