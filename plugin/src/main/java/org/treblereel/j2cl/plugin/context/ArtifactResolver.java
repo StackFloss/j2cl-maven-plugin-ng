@@ -171,11 +171,11 @@ public class ArtifactResolver {
     }
 
     public boolean isInReactor(org.apache.maven.artifact.Artifact artifact) {
-        return isInReactor(artifact.getGroupId(), artifact.getArtifactId(), artifact.getVersion());
+        return isInReactor(artifact.getGroupId(), artifact.getArtifactId(), artifact.getBaseVersion());
     }
 
     public boolean isInReactor(Artifact artifact) {
-        return isInReactor(artifact.getGroupId(), artifact.getArtifactId(), artifact.getVersion());
+        return isInReactor(artifact.getGroupId(), artifact.getArtifactId(), artifact.getBaseVersion());
     }
 
     public boolean isInReactor(String groupId, String artifactId, String version) {
@@ -190,11 +190,11 @@ public class ArtifactResolver {
     }
 
     public MavenProject getMavenProject(org.apache.maven.artifact.Artifact artifact) {
-        return getMavenProject(artifact.getGroupId(), artifact.getArtifactId(), artifact.getVersion());
+        return getMavenProject(artifact.getGroupId(), artifact.getArtifactId(), artifact.getBaseVersion());
     }
 
     public MavenProject getMavenProject(Artifact artifact) {
-        return getMavenProject(artifact.getGroupId(), artifact.getArtifactId(), artifact.getVersion());
+        return getMavenProject(artifact.getGroupId(), artifact.getArtifactId(), artifact.getBaseVersion());
     }
 
     public MavenProject getMavenProject(String groupId, String artifactId, String version) {
