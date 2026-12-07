@@ -6,7 +6,7 @@
     <parent>
         <groupId>org.treblereel.j2cl.plugin.tests</groupId>
         <artifactId>translation-tests</artifactId>
-        <version>0.24.3-SNAPSHOT</version>
+        <version>9999-SNAPSHOT</version>
     </parent>
 
     <artifactId>translationsfile</artifactId>
@@ -49,7 +49,7 @@
             <plugin>
                 <groupId>org.treblereel.j2cl.plugin</groupId>
                 <artifactId>j2cl-maven-plugin</artifactId>
-                <version>0.24.3-SNAPSHOT</version>
+                <version>9999-SNAPSHOT</version>
                 <executions>
                     <execution>
                         <id>compile</id>

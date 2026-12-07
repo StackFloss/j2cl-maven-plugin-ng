@@ -6,7 +6,7 @@
     <parent>
         <groupId>org.treblereel.j2cl.plugin.tests</groupId>
         <artifactId>wasm-multi-module</artifactId>
-        <version>0.24.3-SNAPSHOT</version>
+        <version>9999-SNAPSHOT</version>
     </parent>
 
     <artifactId>wasm-multi-module-lib1</artifactId>
