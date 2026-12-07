@@ -12,6 +12,7 @@ import org.apache.maven.model.Model;
 import org.apache.maven.model.Plugin;
 import org.apache.maven.model.PluginExecution;
 import org.apache.maven.model.PluginManagement;
+import org.apache.maven.plugin.MojoFailureException;
 import org.apache.maven.plugin.descriptor.MojoDescriptor;
 import org.apache.maven.plugin.descriptor.Parameter;
 import org.apache.maven.plugin.descriptor.PluginDescriptor;
@@ -27,6 +28,8 @@ import org.treblereel.j2cl.plugin.model.ReactorDependency;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class WatchProjectSelectionTest {
     private static final String GROUP = "org.treblereel.j2cl.plugin";
@@ -55,6 +58,41 @@ class WatchProjectSelectionTest {
         MavenProject parent = project("parent", "pom", true, false);
 
         assertEquals(List.of(), WatchJ2clPluginMojo.findWatchApplications(List.of(parent), KEY));
+    }
+
+    @Test
+    void failsWhenTheReactorHasNoApplication() {
+        MavenProject root = project("root", "pom", false, true);
+        MavenProject core = project("core", "jar", false, true);
+
+        MojoFailureException error = assertThrows(MojoFailureException.class,
+                () -> WatchJ2clPluginMojo.selectWatchApplications(List.of(root, core), KEY));
+
+        assertTrue(error.getMessage().contains("[root, core]"), error.getMessage());
+        assertTrue(error.getMessage().contains("-pl"), error.getMessage());
+    }
+
+    @Test
+    void failsForASingleAggregatorWithoutApplications() {
+        MavenProject root = project("root", "pom", false, true);
+
+        assertThrows(MojoFailureException.class,
+                () -> WatchJ2clPluginMojo.selectWatchApplications(List.of(root), KEY));
+    }
+
+    @Test
+    void watchesASingleModuleThatDoesNotDeclareThePlugin() throws Exception {
+        MavenProject app = project("app", "jar", false, false);
+
+        assertEquals(List.of(app), WatchJ2clPluginMojo.selectWatchApplications(List.of(app), KEY));
+    }
+
+    @Test
+    void selectsDeclaringModulesWhenThereAreAny() throws Exception {
+        MavenProject root = project("root", "pom", false, true);
+        MavenProject showcase = project("showcase", "jar", true, false);
+
+        assertEquals(List.of(showcase), WatchJ2clPluginMojo.selectWatchApplications(List.of(root, showcase), KEY));
     }
 
     @Test

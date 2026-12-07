@@ -101,11 +101,8 @@ public class WatchJ2clPluginMojo extends AbstractJ2clPluginMojo {
     public void execute() throws MojoExecutionException, MojoFailureException {
         BuildLog buildLog = new MavenBuildLog(this);
         String pluginKey = mojoExecution.getGroupId() + ":" + mojoExecution.getArtifactId();
-        List<MavenProject> applications = findWatchApplications(session.getProjects(), pluginKey);
-        if (applications.isEmpty()) {
-            // Nothing declares the plugin, e.g. it was started by its full coordinates: watch this project.
-            applications = List.of(project);
-        } else if (applications.size() > 1) {
+        List<MavenProject> applications = selectWatchApplications(session.getProjects(), pluginKey);
+        if (applications.size() > 1) {
             buildLog.info("Watching " + applications.size() + " applications: "
                     + applications.stream().map(MavenProject::getArtifactId).toList());
         }
@@ -290,6 +287,28 @@ public class WatchJ2clPluginMojo extends AbstractJ2clPluginMojo {
      * Returns the reactor projects, in build order, that build a J2CL application: non-POM projects that
      * declare this plugin in their own build plugins rather than only in plugin management.
      */
+    /**
+     * Returns the applications to watch. If no module declares the plugin, a single-module build of a non-POM
+     * project is watched as it is (the goal was started by its coordinates); anything else is an error, as watching
+     * an aggregator POM would wait for changes that are never compiled.
+     */
+    static List<MavenProject> selectWatchApplications(List<MavenProject> reactorProjects, String pluginKey)
+            throws MojoFailureException {
+        List<MavenProject> applications = findWatchApplications(reactorProjects, pluginKey);
+        if (!applications.isEmpty()) {
+            return applications;
+        }
+        if (reactorProjects.size() == 1 && !"pom".equals(reactorProjects.get(0).getPackaging())) {
+            return reactorProjects;
+        }
+        throw new MojoFailureException("No J2CL application to watch: none of the " + reactorProjects.size()
+                + " reactor projects " + reactorProjects.stream().map(MavenProject::getArtifactId).toList()
+                + " is a non-pom module that declares " + pluginKey + " in its <build><plugins>."
+                + " Modules that only have the plugin in <pluginManagement> are libraries."
+                + " Activate the profile that adds the application module (for example -P <profile>),"
+                + " or select it with -pl.");
+    }
+
     static List<MavenProject> findWatchApplications(List<MavenProject> reactorProjects, String pluginKey) {
         return reactorProjects.stream()
                 .filter(p -> !"pom".equals(p.getPackaging()))
