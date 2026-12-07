@@ -605,20 +605,16 @@ public class WatchJ2clPluginMojo extends AbstractJ2clPluginMojo {
     private void registerReactorSources(ReactorDependency dep, WatchService watcher,
                                         Map<WatchKey, Path> keyToDir, Set<String> visited) throws IOException {
         if (!visited.add(dep.key())) return;
-        Path base = dep.getMavenProject().getBasedir().toPath().toAbsolutePath().normalize();
+        // Only roots that exist when watch starts are watched: new roots and POM changes need a restart.
         for (Path source : dep.getWatchSourcePaths()) {
             Path root = source.toAbsolutePath().normalize();
             if (Files.isDirectory(root)) {
                 registerRecursive(watcher, root, keyToDir);
-            }
-            // Watch ancestors so Maven can delete and recreate a generated source tree.
-            for (Path parent = root.getParent();
-                 parent != null && (!root.startsWith(base) || parent.startsWith(base));
-                 parent = parent.getParent()) {
-                if (Files.isDirectory(parent)) {
-                    keyToDir.put(parent.register(watcher, ENTRY_CREATE, ENTRY_MODIFY, ENTRY_DELETE), parent);
-                    if (!root.startsWith(base) || parent.equals(base)) break;
-                }
+            } else if (Files.isRegularFile(root) && root.getParent() != null) {
+                // A single file (POM, filter, translation) is watched through its directory; drainEvents keeps
+                // only the events for the file itself.
+                Path parent = root.getParent();
+                keyToDir.put(parent.register(watcher, ENTRY_CREATE, ENTRY_MODIFY, ENTRY_DELETE), parent);
             }
         }
         for (Dependency child : dep.getDependencies()) {
@@ -649,26 +645,13 @@ public class WatchJ2clPluginMojo extends AbstractJ2clPluginMojo {
             Path name = ((WatchEvent<Path>) event).context();
             Path child = dir.resolve(name).toAbsolutePath().normalize();
             if (sourcePaths.stream().map(p -> p.toAbsolutePath().normalize())
-                    .noneMatch(root -> child.startsWith(root)
-                            || (kind != ENTRY_MODIFY && root.startsWith(child)))) continue;
+                    .noneMatch(child::startsWith)) continue;
             changedFiles.add(child.toString());
 
             if (kind == ENTRY_CREATE && Files.isDirectory(child)) {
+                // A new package inside a watched root.
                 try {
-                    for (Path source : sourcePaths) {
-                        Path root = source.toAbsolutePath().normalize();
-                        if (child.startsWith(root)) {
-                            registerRecursive(watcher, child, keyToDir);
-                            break;
-                        } else if (root.startsWith(child)) {
-                            for (Path parent = root; parent.startsWith(child); parent = parent.getParent()) {
-                                if (Files.isDirectory(parent)) {
-                                    keyToDir.put(parent.register(watcher, ENTRY_CREATE, ENTRY_MODIFY, ENTRY_DELETE), parent);
-                                }
-                            }
-                            if (Files.isDirectory(root)) registerRecursive(watcher, root, keyToDir);
-                        }
-                    }
+                    registerRecursive(watcher, child, keyToDir);
                 } catch (IOException ignored) {}
             }
         }

@@ -47,7 +47,7 @@ class WatchGeneratedSourcesTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void watchesGeneratedRootCreationEditsDeletionAndRecreationWithoutWatchingCacheOutputs(boolean resource) throws Exception {
+    void watchesEditsAndNewPackagesInGeneratedRootsWithoutWatchingCacheOutputs(boolean resource) throws Exception {
         MavenProject app = project("app");
         MavenProject lib = project("lib");
         MavenProject independent = project("independent");
@@ -62,7 +62,11 @@ class WatchGeneratedSourcesTest {
         }
         Path filters = Files.writeString(lib.getBasedir().toPath().resolve("filters.properties"), "before");
         lib.getBuild().addFilter(filters.toString());
-        Path source = generated.resolve(resource ? "template.html" : "Generated.java");
+        // Watch only covers roots and files that exist when it starts; new roots and POM changes need a restart.
+        Path source = Files.writeString(Files.createDirectories(generated)
+                .resolve(resource ? "template.html" : "Generated.java"), "initial");
+        Path nested = generated.resolve("example/nested").resolve(resource ? "nested.html" : "Nested.java");
+        Files.writeString(lib.getFile().toPath(), "model");
         MavenSession session = new MavenSession(null, new DefaultRepositorySystemSession(),
                 new DefaultMavenExecutionRequest(), new DefaultMavenExecutionResult());
         session.setAllProjects(List.of(app, lib, independent));
@@ -106,8 +110,9 @@ class WatchGeneratedSourcesTest {
                         }
                         writeMarker(appMarker);
                         writeMarker(libMarker);
-                        String contents = Files.isRegularFile(source) ? Files.readString(source) : "missing";
-                        if (!initial) builds.add(contents + "|" + Files.readString(filters));
+                        String contents = Files.readString(source) + "|" + Files.readString(filters);
+                        if (Files.isRegularFile(nested)) contents += "|" + Files.readString(nested);
+                        if (!initial) builds.add(contents);
                         initial = false;
                     } catch (Throwable e) {
                         failure.set(e);
@@ -125,22 +130,15 @@ class WatchGeneratedSourcesTest {
                 assertTrue(ready.await(10, TimeUnit.SECONDS), "Watch did not start");
                 Files.writeString(Path.of(lib.getBuild().getDirectory(), "cache-output.txt"), "ignored");
                 assertNull(builds.poll(1500, TimeUnit.MILLISECONDS), "Cache output must not trigger a rebuild");
-                Files.createDirectories(generated);
-                Files.writeString(source, "created");
-                awaitBuild(builds, "created|before", failure);
                 Files.writeString(source, "edited");
                 awaitBuild(builds, "edited|before", failure);
+                Files.createDirectories(nested.getParent());
+                Files.writeString(nested, "nested");
+                awaitBuild(builds, "edited|before|nested", failure);
+                Files.writeString(nested, "nested edited");
+                awaitBuild(builds, "edited|before|nested edited", failure);
                 Files.writeString(filters, "after");
-                awaitBuild(builds, "edited|after", failure);
-                Files.delete(source);
-                Files.delete(generated);
-                Files.delete(generated.getParent());
-                Files.delete(Path.of(lib.getBuild().getDirectory(), "cache-output.txt"));
-                Files.delete(Path.of(lib.getBuild().getDirectory()));
-                awaitBuild(builds, "missing|after", failure);
-                Files.createDirectories(generated);
-                Files.writeString(source, "recreated");
-                awaitBuild(builds, "recreated|after", failure);
+                awaitBuild(builds, "edited|after|nested edited", failure);
                 Files.writeString(lib.getFile().toPath(), "changed model");
                 assertTrue(restart.await(10, TimeUnit.SECONDS), "POM changes must request model reload");
                 assertNull(failure.get());
