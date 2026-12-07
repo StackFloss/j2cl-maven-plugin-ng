@@ -16,6 +16,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -352,10 +353,16 @@ public class ClosureTask extends TaskInput {
         return buffer.toString(charset);
     }
 
+    /**
+     * The inputs grouped by the output they come from, keeping the order in which they were given (the project, then
+     * its dependencies in Maven's order). A hash map would order them by the absolute paths of the build directories,
+     * so the optimized output would change with where the project is built.
+     */
     public Map<String, List<String>> mapFromInputs(Collection<FileEntry> inputs) {
         return inputs.stream()
                 .collect(Collectors.groupingBy(
                         c -> c.getParentPath().toString(),
+                        LinkedHashMap::new,
                         Collectors.mapping(c -> c.getAbsolutePath().toString(), Collectors.toUnmodifiableList())
                 ));
     }

@@ -6,6 +6,7 @@ import java.nio.file.Path;
 import java.nio.file.PathMatcher;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.stream.Stream;
@@ -26,6 +27,11 @@ public class TaskOutput {
         return new FilteredOutput(this, filters);
     }
 
+    /**
+     * The files of each output, in the outputs' order, each output's sorted by relative path. The order must not depend
+     * on the file system's listing order or on where the build directory is: Closure keeps the order of inputs it
+     * doesn't need to reorder, so it decides the optimized output byte for byte.
+     */
     public List<FileEntry> files() {
         List<FileEntry> result = new ArrayList<>();
         for (Path outputPath : output) {
@@ -33,6 +39,7 @@ public class TaskOutput {
             try (Stream<Path> stream = Files.walk(outputPath)) {
                 stream.filter(Files::isRegularFile)
                         .map(p -> new FileEntry(outputPath.relativize(p), p, outputPath))
+                        .sorted(Comparator.comparing(e -> e.getSourcePath().toString().replace('\\', '/')))
                         .forEach(result::add);
             } catch (IOException e) {
                 throw new RuntimeException(e);
