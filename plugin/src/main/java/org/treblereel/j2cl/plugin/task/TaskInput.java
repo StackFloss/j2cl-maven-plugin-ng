@@ -13,6 +13,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
+import java.util.SortedMap;
+import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
@@ -22,6 +24,7 @@ import org.treblereel.j2cl.plugin.context.BuildContext;
 import org.treblereel.j2cl.plugin.log.BuildLog;
 import org.treblereel.j2cl.plugin.model.BuildStatus;
 import org.treblereel.j2cl.plugin.model.Dependency;
+import org.treblereel.j2cl.plugin.model.JarDependency;
 
 import static org.treblereel.j2cl.plugin.utils.FileUtils.deleteDirectoryRecursive;
 
@@ -219,7 +222,7 @@ public abstract class TaskInput {
                 status.setConfigurationHashes(new java.util.EnumMap<>(OutputTypes.class));
             }
             status.getOutputTypes().add(getOutputTypes());
-            status.getConfigurationHashes().put(getOutputTypes(), buildContext.configurationHash(getOutputTypes()));
+            status.getConfigurationHashes().put(getOutputTypes(), stageHash());
             writeStatus(status);
             Files.deleteIfExists(getOutputDirectory().resolve(".failed"));
         } catch (IOException e) {
@@ -266,14 +269,44 @@ public abstract class TaskInput {
         try {
             BuildStatus status = readStatus();
             if (status == null || !status.getOutputTypes().contains(getOutputTypes())
-                    || !buildContext.configurationHash(getOutputTypes())
-                            .equals(status.getConfigurationHashes().get(getOutputTypes()))) {
+                    || !stageHash().equals(status.getConfigurationHashes().get(getOutputTypes()))) {
                 return false;
             }
             return java.util.Objects.equals(status.getHash(), dependency.getHash());
         } catch (IOException e) {
             throw new RuntimeException("Unable to read success marker for " + key(), e);
         }
+    }
+
+    /**
+     * The hash a stage's success marker records: the build configuration for the stage and, for every stage after
+     * {@link OutputTypes#STRIPPED_SOURCES}, the contents of the jars this dependency compiles against. A jar's bytecode
+     * and JavaScript depend on its dependencies' classes, so a change to any of them (another version, a rebuilt
+     * snapshot) rebuilds those stages even when the jar itself is unchanged. Reactor modules aren't included: a change to
+     * one invalidates its consumers through {@code ReactorCacheInvalidation}.
+     */
+    protected String stageHash() {
+        String configuration = buildContext.configurationHash(getOutputTypes());
+        SortedMap<String, String> dependencies = dependencyHashes();
+        if (dependencies.isEmpty()) {
+            return configuration;
+        }
+        return com.google.common.hash.Hashing.sha256()
+                .hashString(gson.toJson(List.of(configuration, dependencies)), StandardCharsets.UTF_8).toString();
+    }
+
+    /** The jars this stage compiles against, by key, with the hash of each one's contents. Empty for source preparation. */
+    protected SortedMap<String, String> dependencyHashes() {
+        SortedMap<String, String> hashes = new TreeMap<>();
+        if (getOutputTypes() == OutputTypes.UNZIPPED_DEPENDENCIES || getOutputTypes() == OutputTypes.STRIPPED_SOURCES) {
+            return hashes;
+        }
+        for (Dependency current : getFlattenDependencies()) {
+            if (current instanceof JarDependency) {
+                hashes.put(current.key(), buildContext.dependencyHash(current));
+            }
+        }
+        return hashes;
     }
 
     protected List<Dependency> getFlattenDependencies() {

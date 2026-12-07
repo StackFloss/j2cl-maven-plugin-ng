@@ -1,5 +1,6 @@
 package org.treblereel.j2cl.plugin.context;
 
+import java.io.File;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -14,6 +15,8 @@ import org.apache.maven.plugin.PluginParameterExpressionEvaluator;
 import org.apache.maven.project.MavenProject;
 import org.treblereel.j2cl.plugin.config.Config;
 import org.treblereel.j2cl.plugin.config.ConfigurationFingerprint;
+import org.treblereel.j2cl.plugin.model.Dependency;
+import org.treblereel.j2cl.plugin.model.JarDependency;
 import org.treblereel.j2cl.plugin.task.OutputTypes;
 import org.treblereel.j2cl.plugin.tools.APTProcessors;
 import org.treblereel.j2cl.plugin.tools.AptPath;
@@ -32,6 +35,21 @@ public class BuildContext implements AutoCloseable {
   public String configurationHash(OutputTypes type) {
     return configurationHashes.computeIfAbsent(type, key -> ConfigurationFingerprint.hash(
             config, key, compilerConfiguration()));
+  }
+
+  private final Map<String, String> jarHashes = new ConcurrentHashMap<>();
+
+  /**
+   * A dependency's content hash. A jar's is computed once per version of its file (path, size, modification time):
+   * every stage of every dependency that compiles against it asks for it.
+   */
+  public String dependencyHash(Dependency dependency) {
+    if (dependency instanceof JarDependency jar && jar.bytecodeJar() != null) {
+      File file = jar.bytecodeJar();
+      String version = file.getAbsolutePath() + '\n' + file.length() + '\n' + file.lastModified();
+      return jarHashes.computeIfAbsent(version, key -> jar.getHash());
+    }
+    return dependency.getHash();
   }
 
   private String compilerConfiguration() {
