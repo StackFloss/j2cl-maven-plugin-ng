@@ -187,7 +187,7 @@ public class ByteCodeTask extends TaskInput {
         doCompile(sources, moduleDependencies, annotationProcessorJars.stream().distinct().toList(),
                 annotationProcessorNames.stream().distinct().toList(), javacOpts, output);
 
-        buildContext.addXtbSearchPath(outputPath());
+        buildContext.addXtbSearchPath(publishedOutputPath());
     }
 
     protected void doCompile(List<String> sources, Set<String> moduleDependencies,
@@ -232,7 +232,7 @@ public class ByteCodeTask extends TaskInput {
         List<File> classpath = classpathSet.stream().map(File::new).toList();
 
         List<File> sourcePaths = List.of(getOutputDirectory().resolve(APT_RESOURCES).toFile(),
-                getOutputDirectory().resolve(OutputTypes.STRIPPED_SOURCES.getName()).toFile());
+                input(dependency, OutputTypes.STRIPPED_SOURCES).paths().get(0).toFile());
 
         File bootstrapClasspath = buildContext.getConfig().getBootstrapClasspath();
         File classOutputDir = outputPath().resolve("classes").toFile();

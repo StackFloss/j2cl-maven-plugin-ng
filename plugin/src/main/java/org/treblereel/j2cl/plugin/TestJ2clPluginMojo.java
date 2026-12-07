@@ -272,6 +272,7 @@ public class TestJ2clPluginMojo extends AbstractJ2clPluginMojo {
         if ("IGNORE_MAVEN".equalsIgnoreCase(annotationProcessorMode)) {
             testBuildContext.setIgnoreMavenAnnotationProcessors(true);
         }
+        configureSharedCache(testBuildContext, buildLog);
 
         // --- Phase 1: Test Compilation and Discovery ---
         buildLog.info("Phase 1: Compiling test sources and discovering tests...");
@@ -291,8 +292,7 @@ public class TestJ2clPluginMojo extends AbstractJ2clPluginMojo {
             return;
         }
 
-        ReactorCacheInvalidation.invalidate(
-                testDep, testBuildContext.getOutputDirectory());
+        ReactorCacheInvalidation.invalidate(testDep, testBuildContext);
         try {
             if (isWasm) {
                 TaskInputFactory.create(testDep, testBuildContext, OutputTypes.WASM_OPTIMIZED, buildLog)

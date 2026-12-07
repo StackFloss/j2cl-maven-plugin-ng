@@ -21,6 +21,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import com.google.gson.Gson;
 import org.treblereel.j2cl.plugin.context.BuildContext;
+import org.treblereel.j2cl.plugin.context.SharedCache;
 import org.treblereel.j2cl.plugin.log.BuildLog;
 import org.treblereel.j2cl.plugin.model.BuildStatus;
 import org.treblereel.j2cl.plugin.model.Dependency;
@@ -101,6 +102,10 @@ public abstract class TaskInput {
     private Runnable doProcess() {
         return () -> {
             double startTime = System.currentTimeMillis();
+            if (isShared()) {
+                processShared(startTime);
+                return;
+            }
             boolean doContinue = beforeProcess();
             if (doContinue) {
                 process();
@@ -111,6 +116,59 @@ public abstract class TaskInput {
 
 
     public abstract void process();
+
+    private SharedCache.Entry sharedEntry;
+    // The temporary folder process() writes to while a shared stage is built; null otherwise
+    private volatile Path sharedWork;
+
+    /**
+     * Whether this stage's output lives in the shared cache ({@link BuildContext#isShared}). The stages that publish
+     * the application into the webapp directory never do.
+     */
+    protected boolean isShared() {
+        return getOutputTypes() != OutputTypes.FINAL_TASK && getOutputTypes() != OutputTypes.BUNDLED_JS_APP
+                && buildContext.isShared(dependency);
+    }
+
+    private SharedCache.Entry sharedEntry() {
+        if (sharedEntry == null) {
+            SortedMap<String, Object> key = new TreeMap<>();
+            key.put("stage", getOutputTypes().getName());
+            key.put("dependency", dependency.key());
+            key.put("hash", buildContext.dependencyHash(dependency));
+            key.put("configuration", buildContext.configurationHash(getOutputTypes()));
+            key.put("dependencies", dependencyHashes());
+            sharedEntry = buildContext.getSharedCache().entry(dependency.key(), getOutputTypes(), key);
+        }
+        return sharedEntry;
+    }
+
+    /** Uses the shared entry if it exists and is intact; otherwise builds it in a temporary folder and publishes it. */
+    private void processShared(double startTime) {
+        SharedCache.Entry entry = sharedEntry();
+        if (entry.isUsable()) {
+            logger.info(String.format("Reusing   task %s for %s from %s", getOutputTypes().getName(), dependency.key(), entry.directory()));
+            return;
+        }
+        logger.info(String.format("Starting  task %s for %s", getOutputTypes().getName(), dependency.key()));
+        Path work = entry.begin();
+        sharedWork = work.resolve(SharedCache.OUTPUT);
+        try {
+            process();
+            sharedWork = null;
+            entry.publish(work, String.valueOf(buildContext.getProjectBaseDir()));
+        } catch (RuntimeException | Error e) {
+            sharedWork = null;
+            entry.discard(work);
+            throw e;
+        }
+        logger.info(String.format("Completed task %s for %s in %.2f seconds", getOutputTypes().getName(), dependency.key(), (System.currentTimeMillis() - startTime) / 1000.0));
+    }
+
+    /** Where this stage's output is once the stage has finished: unlike {@link #outputPath()}, never a temporary folder. */
+    protected Path publishedOutputPath() {
+        return isShared() ? sharedEntry().output() : outputPath();
+    }
 
     protected String key() {
         return String.format("%s_%s", dependency.key(), getOutputTypes().getName());
@@ -175,6 +233,10 @@ public abstract class TaskInput {
     }
 
     protected Path outputPath() {
+        if (isShared()) {
+            Path work = sharedWork;
+            return work != null ? work : sharedEntry().output();
+        }
         return getOutputDirectory().resolve(getOutputTypes().getName());
     }
 
@@ -183,6 +245,9 @@ public abstract class TaskInput {
     }
 
     private void markFailed() {
+        if (isShared()) {
+            return; // a failed shared stage never published anything
+        }
         Path dir = getOutputDirectory();
         try {
             Files.createDirectories(dir);

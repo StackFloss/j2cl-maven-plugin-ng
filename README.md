@@ -226,6 +226,38 @@ own Closure run, as earlier versions did.
 | `watchCompilationLevel` | `SIMPLE_OPTIMIZATIONS` | `j2cl.watch.compilationLevel` | Optimization level in watch mode |
 | `watchEnableSourcemaps` | `true` | `j2cl.watch.enableSourcemaps` | Enable sourcemaps in watch mode |
 
+### Shared Cache Parameters (all goals)
+
+| Parameter | Default | Property | Description |
+|-----------|---------|----------|-------------|
+| `sharedCacheDir` | _(none)_ | `j2cl.sharedCacheDir` | Folder shared with other builds for the stages of jar dependencies. Unset, everything stays in the project's build directory |
+| `sharedCacheVerify` | `false` | `j2cl.sharedCacheVerify` | Check every shared file's SHA-256 on use, not only its name and size |
+| `sharedCacheMaxAgeDays` | `30` | `j2cl.sharedCacheMaxAgeDays` | Delete shared entries unused for this many days |
+
+Every project transpiles the same libraries (the JRE, elemental2, …) in its own `target`, so a new checkout, a second
+clone or a Git worktree builds them all again. With `sharedCacheDir` set, the stages of a jar dependency whose own
+dependencies are all jars are built once per machine and reused by every build that points at the same folder,
+including builds running at the same time:
+
+```bash
+mvn j2cl:build -Dj2cl.sharedCacheDir=$HOME/.m2/j2cl-shared-cache
+```
+
+- **Keys.** An entry is named by a hash of everything its stage reads: the stage, the jar's contents, the build
+  configuration for the stage, the plugin version and the contents of the jars it compiles against. Different settings
+  (say, `ADVANCED_OPTIMIZATIONS` and `BUNDLE_JAR`) get different entries side by side.
+- **No locks.** An entry is built in a temporary folder and moved into place atomically, so an entry that exists is
+  complete and is never rewritten. Two builds that need the same missing entry both build it; the first to finish
+  publishes it.
+- **Damage.** Each entry has an `entry.json` with its key's inputs, who built it and when, and every file's size and
+  SHA-256. Each use checks the files' names and sizes (`sharedCacheVerify` also checks their contents); an entry that
+  doesn't match is moved aside (`.bad-*`), with a warning, and rebuilt. To rebuild everything, delete the folder
+  while no build is running.
+- **What stays local.** The project's own modules, jars that depend on a module of the reactor, and the stages that
+  publish into `webappDirectory`.
+- **Size.** Entries unused for `sharedCacheMaxAgeDays` and leftovers of interrupted builds are deleted, at most once a
+  day.
+
 ---
 
 ## Examples

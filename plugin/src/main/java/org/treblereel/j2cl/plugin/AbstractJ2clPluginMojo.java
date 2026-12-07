@@ -31,6 +31,7 @@ import org.treblereel.j2cl.plugin.config.BuildConfig;
 import org.treblereel.j2cl.plugin.context.ArtifactResolver;
 import org.treblereel.j2cl.plugin.context.BuildContext;
 import org.treblereel.j2cl.plugin.context.ReactorCacheInvalidation;
+import org.treblereel.j2cl.plugin.context.SharedCache;
 import org.treblereel.j2cl.plugin.log.BuildLog;
 import org.treblereel.j2cl.plugin.log.MavenBuildLog;
 import org.treblereel.j2cl.plugin.model.ReactorDependency;
@@ -168,6 +169,26 @@ public abstract class AbstractJ2clPluginMojo extends AbstractMojo {
      */
     @Parameter
     protected List<String> wasmEntryPoints = new ArrayList<>();
+
+    /**
+     * A folder shared with other builds (other checkouts of this project, other projects) for the stages of jar
+     * dependencies whose own dependencies are all jars, so each is built once on a machine instead of once per project.
+     * Entries are immutable and keyed by everything their stage reads, so builds can share the folder while they run.
+     * Unset (the default), every stage stays in this project's build directory.
+     */
+    @Parameter(property = "j2cl.sharedCacheDir")
+    protected File sharedCacheDir;
+
+    /**
+     * Whether each use of a shared cache entry checks every file's SHA-256 against the entry's manifest, not only its
+     * name and size. A damaged entry is moved aside and rebuilt.
+     */
+    @Parameter(defaultValue = "false", property = "j2cl.sharedCacheVerify")
+    protected boolean sharedCacheVerify;
+
+    /** Shared cache entries unused for this many days are deleted. */
+    @Parameter(defaultValue = "30", property = "j2cl.sharedCacheMaxAgeDays")
+    protected int sharedCacheMaxAgeDays;
 
 
     /**
@@ -342,6 +363,7 @@ public abstract class AbstractJ2clPluginMojo extends AbstractMojo {
             if ("IGNORE_MAVEN".equalsIgnoreCase(annotationProcessorMode)) {
                 buildContext.setIgnoreMavenAnnotationProcessors(true);
             }
+            configureSharedCache(buildContext, buildLog);
 
             ReactorDependency project = new ReactorDependency(this.project, artifactResolver);
 
@@ -352,10 +374,20 @@ public abstract class AbstractJ2clPluginMojo extends AbstractMojo {
                 project.addAdditionalSourcePath(xtbFile.toPath());
             }
 
-            ReactorCacheInvalidation.invalidate(
-                    project, buildContext.getOutputDirectory());
+            ReactorCacheInvalidation.invalidate(project, buildContext);
             process(project, buildContext, buildLog);
         }
+    }
+
+    /** Gives the build the shared cache, if {@code sharedCacheDir} is set, and prunes it. */
+    protected void configureSharedCache(BuildContext buildContext, BuildLog buildLog) {
+        if (sharedCacheDir == null) {
+            return;
+        }
+        SharedCache sharedCache = new SharedCache(sharedCacheDir.toPath(), sharedCacheVerify, sharedCacheMaxAgeDays, buildLog);
+        sharedCache.prune();
+        buildContext.setSharedCache(sharedCache);
+        buildLog.info("Shared cache: " + sharedCache.root());
     }
 
     protected File getFileWithMavenCoords(String coords) throws MojoExecutionException {
