@@ -52,6 +52,41 @@ public class BuildContext implements AutoCloseable {
     return dependency.getHash();
   }
 
+  private SharedCache sharedCache;
+  private final Map<String, Boolean> shareable = new ConcurrentHashMap<>();
+
+  /** The cache shared with other builds ({@code sharedCacheDir}), or null if this build keeps everything to itself. */
+  public SharedCache getSharedCache() {
+    return sharedCache;
+  }
+
+  public void setSharedCache(SharedCache sharedCache) {
+    this.sharedCache = sharedCache;
+  }
+
+  /**
+   * Whether a dependency's stages go to the shared cache: a jar whose dependencies are all jars, so that its stages
+   * read nothing but jars and the build configuration. A dependency on a module of the reactor keeps it local.
+   */
+  public boolean isShared(Dependency dependency) {
+    if (sharedCache == null || !(dependency instanceof JarDependency)) {
+      return false;
+    }
+    return shareable.computeIfAbsent(dependency.key(), key -> onlyJars(dependency, new java.util.HashSet<>()));
+  }
+
+  private static boolean onlyJars(Dependency dependency, java.util.Set<String> visited) {
+    for (Dependency child : dependency.getDependencies()) {
+      if (!(child instanceof JarDependency)) {
+        return false;
+      }
+      if (visited.add(child.key()) && !onlyJars(child, visited)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   private String compilerConfiguration() {
     Map<String, String> settings = new TreeMap<>();
     settings.put("ignoreMavenAnnotationProcessors", Boolean.toString(ignoreMavenAnnotationProcessors));
