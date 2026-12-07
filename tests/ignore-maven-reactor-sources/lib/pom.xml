@@ -5,7 +5,7 @@
     <parent>
         <groupId>org.treblereel.j2cl.plugin.tests</groupId>
         <artifactId>ignore-maven-reactor-sources</artifactId>
-        <version>0.24.3-SNAPSHOT</version>
+        <version>0.24.3-stackfloss.1</version>
     </parent>
 
     <artifactId>ignore-maven-reactor-sources-lib</artifactId>
