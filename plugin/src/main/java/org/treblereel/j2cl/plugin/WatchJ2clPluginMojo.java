@@ -45,6 +45,7 @@ import org.treblereel.j2cl.plugin.config.BuildConfig;
 import org.treblereel.j2cl.plugin.context.ArtifactResolver;
 import org.treblereel.j2cl.plugin.context.BuildContext;
 import org.treblereel.j2cl.plugin.context.ReactorCacheInvalidation;
+import org.treblereel.j2cl.plugin.context.WatchArtifactFiles;
 import org.treblereel.j2cl.plugin.log.BuildLog;
 import org.treblereel.j2cl.plugin.log.MavenBuildLog;
 import org.treblereel.j2cl.plugin.model.Dependency;
@@ -72,7 +73,8 @@ import static java.nio.file.StandardWatchEventKinds.OVERFLOW;
 @Mojo(
         name = "watch",
         aggregator = true,
-        requiresDependencyResolution = ResolutionScope.COMPILE_PLUS_RUNTIME
+        // Collect only: resolving would need a jar for every reactor module, which watch compiles from sources.
+        requiresDependencyCollection = ResolutionScope.COMPILE_PLUS_RUNTIME
 )
 public class WatchJ2clPluginMojo extends AbstractJ2clPluginMojo {
 
@@ -105,6 +107,14 @@ public class WatchJ2clPluginMojo extends AbstractJ2clPluginMojo {
         if (applications.size() > 1) {
             buildLog.info("Watching " + applications.size() + " applications: "
                     + applications.stream().map(MavenProject::getArtifactId).toList());
+        }
+
+        Set<String> unbuilt = WatchArtifactFiles.resolve(
+                session.getProjects(), session.getAllProjects(), repoSystem, repoSession);
+        if (!unbuilt.isEmpty()) {
+            buildLog.warn("Reactor modules " + unbuilt + " are provided dependencies, such as annotation processors,"
+                    + " but have no build output yet; their processors cannot run. Compile them once,"
+                    + " e.g. with 'mvn compile', before starting watch.");
         }
 
         JavacInternals.openToPlugin();

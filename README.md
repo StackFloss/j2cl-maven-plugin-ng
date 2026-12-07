@@ -113,6 +113,14 @@ mvn j2cl:watch -P showcase
 mvn j2cl:watch -pl app
 ```
 
+Nothing has to be installed or compiled first: reactor modules are compiled from their sources, and only
+external dependencies are resolved from repositories. The exception is a reactor module used as a `provided`
+dependency, such as an annotation processor, which runs from its build output (`target/classes` or its jar),
+so compile it once before starting watch.
+
+Watch picks up edits to files and new Java packages in the source and resource directories that exist when it
+starts. Restart it after adding a source or resource directory, a module, or after changing a `pom.xml`.
+
 ---
 
 ## Build Pipeline
