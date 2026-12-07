@@ -13,15 +13,19 @@ import java.util.List;
 import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
+import java.util.SortedMap;
+import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 
 import com.google.gson.Gson;
 import org.treblereel.j2cl.plugin.context.BuildContext;
+import org.treblereel.j2cl.plugin.context.SharedCache;
 import org.treblereel.j2cl.plugin.log.BuildLog;
 import org.treblereel.j2cl.plugin.model.BuildStatus;
 import org.treblereel.j2cl.plugin.model.Dependency;
+import org.treblereel.j2cl.plugin.model.JarDependency;
 
 import static org.treblereel.j2cl.plugin.utils.FileUtils.deleteDirectoryRecursive;
 
@@ -98,6 +102,10 @@ public abstract class TaskInput {
     private Runnable doProcess() {
         return () -> {
             double startTime = System.currentTimeMillis();
+            if (isShared()) {
+                processShared(startTime);
+                return;
+            }
             boolean doContinue = beforeProcess();
             if (doContinue) {
                 process();
@@ -108,6 +116,59 @@ public abstract class TaskInput {
 
 
     public abstract void process();
+
+    private SharedCache.Entry sharedEntry;
+    // The temporary folder process() writes to while a shared stage is built; null otherwise
+    private volatile Path sharedWork;
+
+    /**
+     * Whether this stage's output lives in the shared cache ({@link BuildContext#isShared}). The stages that publish
+     * the application into the webapp directory never do.
+     */
+    protected boolean isShared() {
+        return getOutputTypes() != OutputTypes.FINAL_TASK && getOutputTypes() != OutputTypes.BUNDLED_JS_APP
+                && buildContext.isShared(dependency);
+    }
+
+    private SharedCache.Entry sharedEntry() {
+        if (sharedEntry == null) {
+            SortedMap<String, Object> key = new TreeMap<>();
+            key.put("stage", getOutputTypes().getName());
+            key.put("dependency", dependency.key());
+            key.put("hash", buildContext.dependencyHash(dependency));
+            key.put("configuration", buildContext.configurationHash(getOutputTypes()));
+            key.put("dependencies", dependencyHashes());
+            sharedEntry = buildContext.getSharedCache().entry(dependency.key(), getOutputTypes(), key);
+        }
+        return sharedEntry;
+    }
+
+    /** Uses the shared entry if it exists and is intact; otherwise builds it in a temporary folder and publishes it. */
+    private void processShared(double startTime) {
+        SharedCache.Entry entry = sharedEntry();
+        if (entry.isUsable()) {
+            logger.info(String.format("Reusing   task %s for %s from %s", getOutputTypes().getName(), dependency.key(), entry.directory()));
+            return;
+        }
+        logger.info(String.format("Starting  task %s for %s", getOutputTypes().getName(), dependency.key()));
+        Path work = entry.begin();
+        sharedWork = work.resolve(SharedCache.OUTPUT);
+        try {
+            process();
+            sharedWork = null;
+            entry.publish(work, String.valueOf(buildContext.getProjectBaseDir()));
+        } catch (RuntimeException | Error e) {
+            sharedWork = null;
+            entry.discard(work);
+            throw e;
+        }
+        logger.info(String.format("Completed task %s for %s in %.2f seconds", getOutputTypes().getName(), dependency.key(), (System.currentTimeMillis() - startTime) / 1000.0));
+    }
+
+    /** Where this stage's output is once the stage has finished: unlike {@link #outputPath()}, never a temporary folder. */
+    protected Path publishedOutputPath() {
+        return isShared() ? sharedEntry().output() : outputPath();
+    }
 
     protected String key() {
         return String.format("%s_%s", dependency.key(), getOutputTypes().getName());
@@ -172,6 +233,10 @@ public abstract class TaskInput {
     }
 
     protected Path outputPath() {
+        if (isShared()) {
+            Path work = sharedWork;
+            return work != null ? work : sharedEntry().output();
+        }
         return getOutputDirectory().resolve(getOutputTypes().getName());
     }
 
@@ -180,6 +245,9 @@ public abstract class TaskInput {
     }
 
     private void markFailed() {
+        if (isShared()) {
+            return; // a failed shared stage never published anything
+        }
         Path dir = getOutputDirectory();
         try {
             Files.createDirectories(dir);
@@ -219,7 +287,7 @@ public abstract class TaskInput {
                 status.setConfigurationHashes(new java.util.EnumMap<>(OutputTypes.class));
             }
             status.getOutputTypes().add(getOutputTypes());
-            status.getConfigurationHashes().put(getOutputTypes(), buildContext.configurationHash(getOutputTypes()));
+            status.getConfigurationHashes().put(getOutputTypes(), stageHash());
             writeStatus(status);
             Files.deleteIfExists(getOutputDirectory().resolve(".failed"));
         } catch (IOException e) {
@@ -266,14 +334,44 @@ public abstract class TaskInput {
         try {
             BuildStatus status = readStatus();
             if (status == null || !status.getOutputTypes().contains(getOutputTypes())
-                    || !buildContext.configurationHash(getOutputTypes())
-                            .equals(status.getConfigurationHashes().get(getOutputTypes()))) {
+                    || !stageHash().equals(status.getConfigurationHashes().get(getOutputTypes()))) {
                 return false;
             }
             return java.util.Objects.equals(status.getHash(), dependency.getHash());
         } catch (IOException e) {
             throw new RuntimeException("Unable to read success marker for " + key(), e);
         }
+    }
+
+    /**
+     * The hash a stage's success marker records: the build configuration for the stage and, for every stage after
+     * {@link OutputTypes#STRIPPED_SOURCES}, the contents of the jars this dependency compiles against. A jar's bytecode
+     * and JavaScript depend on its dependencies' classes, so a change to any of them (another version, a rebuilt
+     * snapshot) rebuilds those stages even when the jar itself is unchanged. Reactor modules aren't included: a change to
+     * one invalidates its consumers through {@code ReactorCacheInvalidation}.
+     */
+    protected String stageHash() {
+        String configuration = buildContext.configurationHash(getOutputTypes());
+        SortedMap<String, String> dependencies = dependencyHashes();
+        if (dependencies.isEmpty()) {
+            return configuration;
+        }
+        return com.google.common.hash.Hashing.sha256()
+                .hashString(gson.toJson(List.of(configuration, dependencies)), StandardCharsets.UTF_8).toString();
+    }
+
+    /** The jars this stage compiles against, by key, with the hash of each one's contents. Empty for source preparation. */
+    protected SortedMap<String, String> dependencyHashes() {
+        SortedMap<String, String> hashes = new TreeMap<>();
+        if (getOutputTypes() == OutputTypes.UNZIPPED_DEPENDENCIES || getOutputTypes() == OutputTypes.STRIPPED_SOURCES) {
+            return hashes;
+        }
+        for (Dependency current : getFlattenDependencies()) {
+            if (current instanceof JarDependency) {
+                hashes.put(current.key(), buildContext.dependencyHash(current));
+            }
+        }
+        return hashes;
     }
 
     protected List<Dependency> getFlattenDependencies() {

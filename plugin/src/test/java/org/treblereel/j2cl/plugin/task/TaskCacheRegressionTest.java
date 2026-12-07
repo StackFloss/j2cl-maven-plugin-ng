@@ -4,9 +4,11 @@ import java.io.IOException;
 import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -85,6 +87,38 @@ class TaskCacheRegressionTest {
         }
     }
 
+    @Test
+    void rebuildsCompiledStagesWhenADependencyChangesButKeepsPreparedSources() throws Exception {
+        Path libraryJar = directory.resolve("lib.jar");
+        Path dependencyJar = directory.resolve("dep.jar");
+        writeJar(libraryJar, "library");
+        writeJar(dependencyJar, "original");
+        JarDependency dependency = dependency(dependencyJar, "dep", List.of());
+        JarDependency library = dependency(libraryJar, "library", List.of(dependency));
+        AtomicInteger compiled = new AtomicInteger();
+        try (BuildContext context = context()) {
+            Runnable build = () -> {
+                TaskInput.clearCache();
+                new StripSourcesTask(library, context, LOG).runTask().join();
+                new TaskInput(library, context, LOG) {
+                    public OutputTypes getOutputTypes() { return OutputTypes.BYTECODE; }
+                    public void process() { compiled.incrementAndGet(); }
+                }.runTask().join();
+            };
+            build.run();
+            Path stripped = directory.resolve("j2cl-plugin-cache/test-library-1-SNAPSHOT/stripped_sources/Source.java");
+            var strippedModified = Files.getLastModifiedTime(stripped);
+            build.run();
+            assertEquals(1, compiled.get());
+
+            writeJar(dependencyJar, "changed");
+            Files.setLastModifiedTime(dependencyJar, FileTime.fromMillis(Files.getLastModifiedTime(dependencyJar).toMillis() + 2000));
+            build.run();
+            assertEquals(2, compiled.get());
+            assertEquals(strippedModified, Files.getLastModifiedTime(stripped));
+        }
+    }
+
     private void writeJar(Path jar, String value) throws IOException {
         try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(jar))) {
             zip.putNextEntry(new ZipEntry("Source.java"));
@@ -94,10 +128,14 @@ class TaskCacheRegressionTest {
     }
 
     private JarDependency dependency(Path jar) {
-        var artifact = new DefaultArtifact("test", "library", "1-SNAPSHOT", "compile", "jar", null, new DefaultArtifactHandler("jar"));
+        return dependency(jar, "library", List.of());
+    }
+
+    private JarDependency dependency(Path jar, String artifactId, List<Dependency> dependencies) {
+        var artifact = new DefaultArtifact("test", artifactId, "1-SNAPSHOT", "compile", "jar", null, new DefaultArtifactHandler("jar"));
         artifact.setFile(jar.toFile());
         return new JarDependency(artifact, null) {
-            public Collection<Dependency> getDependencies() { return List.of(); }
+            public Collection<Dependency> getDependencies() { return dependencies; }
         };
     }
 

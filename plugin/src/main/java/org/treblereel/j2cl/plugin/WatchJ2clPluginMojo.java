@@ -133,6 +133,7 @@ public class WatchJ2clPluginMojo extends AbstractJ2clPluginMojo {
             buildContext.setWatchMode(true);
             buildContext.setIgnoreMavenAnnotationProcessors(
                     "IGNORE_MAVEN".equalsIgnoreCase(annotationProcessorMode));
+            configureSharedCache(buildContext, buildLog);
 
             ReactorDependency reactorProject = new ReactorDependency(project, artifactResolver);
 
@@ -168,7 +169,7 @@ public class WatchJ2clPluginMojo extends AbstractJ2clPluginMojo {
     void doWatch(ReactorDependency project, BuildContext buildContext, BuildLog buildLog) {
         buildLog.info("Running initial compilation...");
         try {
-            ReactorCacheInvalidation.invalidate(project, buildContext.getOutputDirectory());
+            ReactorCacheInvalidation.invalidate(project, buildContext);
             runPipeline(project, buildContext, buildLog);
             buildLog.info("Initial compilation complete.");
         } catch (Exception e) {
@@ -297,7 +298,7 @@ public class WatchJ2clPluginMojo extends AbstractJ2clPluginMojo {
         buildContext.resetFailed();
 
         try {
-            ReactorCacheInvalidation.invalidate(project, buildContext.getOutputDirectory());
+            ReactorCacheInvalidation.invalidate(project, buildContext);
             runPipeline(project, buildContext, buildLog);
             long elapsed = System.currentTimeMillis() - start;
             buildLog.info(String.format("Recompilation complete in %.1fs", elapsed / 1000.0));

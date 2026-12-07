@@ -9,6 +9,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonParseException;
@@ -23,13 +24,22 @@ public final class ReactorCacheInvalidation {
     }
 
     public static Set<String> invalidate(ReactorDependency root, Path outputDirectory) {
+        return invalidate(root, outputDirectory, dependency -> false);
+    }
+
+    /** Invalidates a build's modules; dependencies in the shared cache are keyed by their contents, so never stale. */
+    public static Set<String> invalidate(ReactorDependency root, BuildContext buildContext) {
+        return invalidate(root, buildContext.getOutputDirectory(), buildContext::isShared);
+    }
+
+    private static Set<String> invalidate(ReactorDependency root, Path outputDirectory, Predicate<Dependency> shared) {
         Map<String, Dependency> modules = new LinkedHashMap<>();
         Map<String, Set<String>> consumers = new HashMap<>();
         collect(root, modules, consumers);
 
         Set<String> dirty = new LinkedHashSet<>();
         for (Dependency module : modules.values()) {
-            if (hasChanged(module, outputDirectory)) {
+            if (!shared.test(module) && hasChanged(module, outputDirectory)) {
                 markConsumers(module.key(), consumers, dirty);
             }
         }
