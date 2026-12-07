@@ -22,12 +22,25 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import org.apache.maven.artifact.Artifact;
+import org.apache.maven.artifact.DefaultArtifact;
+import org.apache.maven.artifact.handler.DefaultArtifactHandler;
+import org.apache.maven.model.Plugin;
+import org.apache.maven.model.PluginExecution;
+import org.apache.maven.plugin.MavenPluginManager;
+import org.apache.maven.plugin.MojoExecution;
 import org.apache.maven.plugin.MojoExecutionException;
 import org.apache.maven.plugin.MojoFailureException;
+import org.apache.maven.plugin.PluginConfigurationException;
+import org.apache.maven.plugin.PluginContainerException;
 import org.apache.maven.plugin.PluginParameterExpressionEvaluator;
+import org.apache.maven.plugin.descriptor.MojoDescriptor;
+import org.apache.maven.plugins.annotations.Component;
 import org.apache.maven.plugins.annotations.Mojo;
 import org.apache.maven.plugins.annotations.Parameter;
 import org.apache.maven.plugins.annotations.ResolutionScope;
+import org.apache.maven.project.MavenProject;
+import org.codehaus.plexus.configuration.PlexusConfiguration;
+import org.codehaus.plexus.util.xml.Xpp3Dom;
 import org.treblereel.j2cl.plugin.config.BuildConfig;
 import org.treblereel.j2cl.plugin.context.ArtifactResolver;
 import org.treblereel.j2cl.plugin.context.BuildContext;
@@ -48,11 +61,30 @@ import static java.nio.file.StandardWatchEventKinds.ENTRY_DELETE;
 import static java.nio.file.StandardWatchEventKinds.ENTRY_MODIFY;
 import static java.nio.file.StandardWatchEventKinds.OVERFLOW;
 
+/**
+ * Compiles the J2CL applications of the reactor and recompiles them when their sources, or the sources of their
+ * reactor dependencies, change.
+ * <p>
+ * The goal is an aggregator: started from the root of a multi-module build it runs once and watches every
+ * non-POM module that declares this plugin in its build plugins. Each application is configured as if the goal
+ * had been started in its own module, so its plugin and {@code default-cli} execution configuration apply.
+ */
 @Mojo(
         name = "watch",
+        aggregator = true,
         requiresDependencyResolution = ResolutionScope.COMPILE_PLUS_RUNTIME
 )
 public class WatchJ2clPluginMojo extends AbstractJ2clPluginMojo {
+
+    /** An application being watched, with the build context its rebuilds run in. */
+    record WatchTarget(ReactorDependency root, BuildContext context) {
+        String name() {
+            return root.getMavenProject().getArtifactId();
+        }
+    }
+
+    @Component
+    private MavenPluginManager mavenPluginManager;
 
     @Parameter(property = "j2cl.watch.compilationLevel")
     protected String watchCompilationLevel;
@@ -67,14 +99,116 @@ public class WatchJ2clPluginMojo extends AbstractJ2clPluginMojo {
 
     @Override
     public void execute() throws MojoExecutionException, MojoFailureException {
+        BuildLog buildLog = new MavenBuildLog(this);
+        String pluginKey = mojoExecution.getGroupId() + ":" + mojoExecution.getArtifactId();
+        List<MavenProject> applications = findWatchApplications(session.getProjects(), pluginKey);
+        if (applications.isEmpty()) {
+            // Nothing declares the plugin, e.g. it was started by its full coordinates: watch this project.
+            applications = List.of(project);
+        } else if (applications.size() > 1) {
+            buildLog.info("Watching " + applications.size() + " applications: "
+                    + applications.stream().map(MavenProject::getArtifactId).toList());
+        }
+
         JavacInternals.openToPlugin();
         TaskInput.clearCache();
-        BuildLog buildLog = new MavenBuildLog(this);
 
+        MavenProject currentProject = session.getCurrentProject();
+        List<WatchTarget> targets = new ArrayList<>();
+        List<WatchJ2clPluginMojo> configuredMojos = new ArrayList<>();
+        try {
+            for (MavenProject application : applications) {
+                // Expressions such as ${project.build.directory} resolve against the current project.
+                session.setCurrentProject(application);
+                WatchJ2clPluginMojo mojo = application == project ? this : configureFor(application);
+                if (mojo != this) {
+                    configuredMojos.add(mojo);
+                }
+                targets.add(mojo.prepareTarget(buildLog));
+            }
+            session.setCurrentProject(currentProject);
+            doWatch(targets, buildLog);
+        } finally {
+            session.setCurrentProject(currentProject);
+            targets.forEach(target -> target.context().close());
+            configuredMojos.forEach(mojo -> mavenPluginManager.releaseMojo(mojo, mojo.mojoExecution));
+        }
+    }
+
+    /** Returns this goal configured for {@code application}, as Maven would for {@code -pl application}. */
+    private WatchJ2clPluginMojo configureFor(MavenProject application) throws MojoExecutionException {
+        MojoDescriptor descriptor = mojoExecution.getMojoDescriptor();
+        MojoExecution execution = new MojoExecution(
+                descriptor, mojoExecution.getExecutionId(), MojoExecution.Source.CLI);
+        execution.setConfiguration(effectiveConfiguration(application, descriptor, mojoExecution.getExecutionId()));
+        try {
+            return (WatchJ2clPluginMojo) mavenPluginManager.getConfiguredMojo(
+                    org.apache.maven.plugin.Mojo.class, session, execution);
+        } catch (PluginConfigurationException | PluginContainerException e) {
+            throw new MojoExecutionException("Failed to configure j2cl:watch for " + application.getArtifactId(), e);
+        }
+    }
+
+    /**
+     * Builds the configuration Maven gives a command-line execution of this goal in {@code project}: the
+     * {@code executionId} execution's configuration if the project declares one, otherwise the plugin-level
+     * configuration, completed with the goal's parameter defaults. Mirrors Maven's own (non-exported)
+     * {@code DefaultMojoExecutionConfigurator} and {@code DefaultLifecycleExecutionPlanCalculator}.
+     */
+    static Xpp3Dom effectiveConfiguration(MavenProject project, MojoDescriptor descriptor, String executionId) {
+        Plugin plugin = project.getPlugin(descriptor.getPluginDescriptor().getPluginLookupKey());
+        Object pomConfiguration = null;
+        if (plugin != null) {
+            PluginExecution execution = executionId == null ? null : plugin.getExecutionsAsMap().get(executionId);
+            pomConfiguration = execution != null ? execution.getConfiguration() : plugin.getConfiguration();
+        }
+        Xpp3Dom configured = pomConfiguration instanceof Xpp3Dom dom
+                ? new Xpp3Dom(dom) : new Xpp3Dom("configuration");
+
+        Xpp3Dom defaults = new Xpp3Dom("configuration");
+        PlexusConfiguration descriptorConfiguration = descriptor.getMojoConfiguration();
+        for (PlexusConfiguration parameter : descriptorConfiguration.getChildren()) {
+            String value = parameter.getValue(null);
+            String defaultValue = parameter.getAttribute("default-value", null);
+            if (value != null || defaultValue != null) {
+                Xpp3Dom child = new Xpp3Dom(parameter.getName());
+                child.setValue(value);
+                if (defaultValue != null) {
+                    child.setAttribute("default-value", defaultValue);
+                }
+                defaults.addChild(child);
+            }
+        }
+
+        Xpp3Dom result = new Xpp3Dom("configuration");
+        if (descriptor.getParameters() == null) {
+            return result;
+        }
+        for (org.apache.maven.plugin.descriptor.Parameter parameter : descriptor.getParameters()) {
+            Xpp3Dom value = configured.getChild(parameter.getName());
+            if (value == null && parameter.getAlias() != null) {
+                value = configured.getChild(parameter.getAlias());
+            }
+            value = Xpp3Dom.mergeXpp3Dom(value, defaults.getChild(parameter.getName()), Boolean.TRUE);
+            if (value != null) {
+                value = new Xpp3Dom(value, parameter.getName());
+                String implementation = value.getAttribute("implementation");
+                if ((implementation == null || implementation.isEmpty())
+                        && parameter.getImplementation() != null && !parameter.getImplementation().isEmpty()) {
+                    value.setAttribute("implementation", parameter.getImplementation());
+                }
+                result.addChild(value);
+            }
+        }
+        return result;
+    }
+
+    /** Creates the build context and module graph for this mojo's project; the caller closes the context. */
+    WatchTarget prepareTarget(BuildLog buildLog) throws MojoExecutionException {
         Map<String, org.apache.maven.artifact.Artifact> defaultDependencyReplacement = new HashMap<>();
-        defaultDependencyReplacement.put("com.google.jsinterop:base", new org.apache.maven.artifact.DefaultArtifact(
+        defaultDependencyReplacement.put("com.google.jsinterop:base", new DefaultArtifact(
                 "org.kie.j2cl.tools.jsinterop", "jsinterop-base", "1.1.1",
-                "compile", "jar", null, new org.apache.maven.artifact.handler.DefaultArtifactHandler()
+                "compile", "jar", null, new DefaultArtifactHandler()
         ));
         defaultDependencyReplacement.put("org.gwtproject:gwt-user", null);
         defaultDependencyReplacement.put("org.gwtproject:gwt-dev", null);
@@ -126,10 +260,11 @@ public class WatchJ2clPluginMojo extends AbstractJ2clPluginMojo {
                 backend, wasmEntryPoints, wasmJreJsZip
         );
 
-        try (BuildContext buildContext = new BuildContext(
+        BuildContext buildContext = new BuildContext(
                 project, buildConfig, artifactResolver,
                 new PluginParameterExpressionEvaluator(session, mojoExecution)
-        )) {
+        );
+        try {
             buildContext.setWatchMode(true);
             buildContext.setIgnoreMavenAnnotationProcessors(
                     "IGNORE_MAVEN".equalsIgnoreCase(annotationProcessorMode));
@@ -144,8 +279,22 @@ public class WatchJ2clPluginMojo extends AbstractJ2clPluginMojo {
                 reactorProject.addAdditionalSourcePath(xtbFile.toPath());
             }
 
-            doWatch(reactorProject, buildContext, buildLog);
+            return new WatchTarget(reactorProject, buildContext);
+        } catch (RuntimeException e) {
+            buildContext.close();
+            throw e;
         }
+    }
+
+    /**
+     * Returns the reactor projects, in build order, that build a J2CL application: non-POM projects that
+     * declare this plugin in their own build plugins rather than only in plugin management.
+     */
+    static List<MavenProject> findWatchApplications(List<MavenProject> reactorProjects, String pluginKey) {
+        return reactorProjects.stream()
+                .filter(p -> !"pom".equals(p.getPackaging()))
+                .filter(p -> p.getBuildPlugins().stream().anyMatch(plugin -> pluginKey.equals(plugin.getKey())))
+                .toList();
     }
 
     private String resolveWatchCompilationLevel() {
@@ -166,17 +315,34 @@ public class WatchJ2clPluginMojo extends AbstractJ2clPluginMojo {
     }
 
     void doWatch(ReactorDependency project, BuildContext buildContext, BuildLog buildLog) {
-        buildLog.info("Running initial compilation...");
-        try {
-            ReactorCacheInvalidation.invalidate(project, buildContext.getOutputDirectory());
-            runPipeline(project, buildContext, buildLog);
-            buildLog.info("Initial compilation complete.");
-        } catch (Exception e) {
-            buildLog.error("Initial compilation failed: " + e.getMessage());
+        doWatch(List.of(new WatchTarget(project, buildContext)), buildLog);
+    }
+
+    void doWatch(List<WatchTarget> targets, BuildLog buildLog) {
+        for (WatchTarget target : targets) {
+            buildLog.info(targets.size() > 1
+                    ? "Running initial compilation of " + target.name() + "..." : "Running initial compilation...");
+            if (targets.size() > 1) {
+                // In-memory task results are keyed by module only; each application has its own output tree.
+                TaskInput.clearCache();
+            }
+            try {
+                ReactorCacheInvalidation.invalidate(target.root(), target.context().getOutputDirectory());
+                runPipeline(target.root(), target.context(), buildLog);
+                buildLog.info("Initial compilation complete.");
+            } catch (Exception e) {
+                buildLog.error("Initial compilation failed: " + e.getMessage());
+            }
         }
 
-        List<Path> sourcePaths = new ArrayList<>(project.getWatchSourcePaths());
-        collectReactorSourcePaths(project, sourcePaths, new HashSet<>());
+        Set<Path> uniqueSourcePaths = new LinkedHashSet<>();
+        Set<String> visitedModules = new HashSet<>();
+        for (WatchTarget target : targets) {
+            List<Path> paths = new ArrayList<>(target.root().getWatchSourcePaths());
+            collectReactorSourcePaths(target.root(), paths, visitedModules);
+            uniqueSourcePaths.addAll(paths);
+        }
+        List<Path> sourcePaths = new ArrayList<>(uniqueSourcePaths);
         if (sourcePaths.isEmpty()) {
             buildLog.warn("No source directories to watch");
             return;
@@ -184,7 +350,10 @@ public class WatchJ2clPluginMojo extends AbstractJ2clPluginMojo {
 
         try (WatchService watcher = FileSystems.getDefault().newWatchService()) {
             Map<WatchKey, Path> keyToDir = new HashMap<>();
-            registerReactorSources(project, watcher, keyToDir, new HashSet<>());
+            Set<String> registered = new HashSet<>();
+            for (WatchTarget target : targets) {
+                registerReactorSources(target.root(), watcher, keyToDir, registered);
+            }
             sourcePaths.forEach(root -> buildLog.info("Watching: " + root));
 
             buildLog.info("Watching for changes... (press Ctrl+C to stop)");
@@ -218,12 +387,12 @@ public class WatchJ2clPluginMojo extends AbstractJ2clPluginMojo {
                 logChangedFiles(buildLog, changedFiles);
 
                 Set<String> pendingChanges = rebuildAndMonitor(
-                        project, buildContext, buildLog, changedFiles, watcher, keyToDir, sourcePaths);
+                        targets, buildLog, changedFiles, watcher, keyToDir, sourcePaths);
 
                 while (!pendingChanges.isEmpty()) {
                     logChangedFiles(buildLog, pendingChanges);
                     pendingChanges = rebuildAndMonitor(
-                            project, buildContext, buildLog, pendingChanges, watcher, keyToDir, sourcePaths);
+                            targets, buildLog, pendingChanges, watcher, keyToDir, sourcePaths);
                 }
             }
         } catch (InterruptedException e) {
@@ -247,8 +416,15 @@ public class WatchJ2clPluginMojo extends AbstractJ2clPluginMojo {
                                           BuildLog buildLog, Set<String> changedFiles,
                                           WatchService watcher, Map<WatchKey, Path> keyToDir, List<Path> sourcePaths)
             throws InterruptedException {
+        return rebuildAndMonitor(List.of(new WatchTarget(project, buildContext)), buildLog, changedFiles,
+                watcher, keyToDir, sourcePaths);
+    }
+
+    Set<String> rebuildAndMonitor(List<WatchTarget> targets, BuildLog buildLog, Set<String> changedFiles,
+                                  WatchService watcher, Map<WatchKey, Path> keyToDir, List<Path> sourcePaths)
+            throws InterruptedException {
         Thread buildThread = Thread.ofVirtual().name("j2cl-rebuild").start(() ->
-                rebuild(project, buildContext, buildLog, changedFiles));
+                rebuild(targets, buildLog, changedFiles));
 
         Set<String> pendingChanges = new LinkedHashSet<>();
         while (buildThread.isAlive()) {
@@ -279,6 +455,27 @@ public class WatchJ2clPluginMojo extends AbstractJ2clPluginMojo {
         // These are new events, even when their paths also triggered the current build.
         // Dropping matching paths would lose edits made after the compiler read the file.
         return pendingChanges;
+    }
+
+    /** Rebuilds the applications whose module graph contains a changed file, one after another. */
+    void rebuild(List<WatchTarget> targets, BuildLog buildLog, Set<String> changedFiles) {
+        if (targets.size() == 1) {
+            WatchTarget target = targets.get(0);
+            rebuild(target.root(), target.context(), buildLog, changedFiles);
+            return;
+        }
+        if (targets.stream().anyMatch(target -> hasModelChange(target.root(), changedFiles, new HashSet<>()))) {
+            buildLog.warn("Maven POM changed; restart watch to reload profiles and resource configuration.");
+            return;
+        }
+        for (WatchTarget target : targets) {
+            if (findChangedModules(target.root(), changedFiles, new HashSet<>()).isEmpty()) {
+                continue;
+            }
+            buildLog.info("Rebuilding " + target.name());
+            TaskInput.clearCache();
+            rebuild(target.root(), target.context(), buildLog, changedFiles);
+        }
     }
 
     void rebuild(ReactorDependency project, BuildContext buildContext,

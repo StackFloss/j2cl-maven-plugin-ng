@@ -102,6 +102,17 @@ Watch mode — monitors source files for changes and automatically rebuilds the 
 mvn j2cl:watch
 ```
 
+In a multi-module build, run it from the root. It runs once (it is an aggregator) and watches every
+application in the reactor: each non-`pom` module that declares the plugin in its `<build><plugins>`
+(modules where the plugin is only in `<pluginManagement>` are libraries). Each application uses its own
+plugin configuration, and a change in a shared module rebuilds every application that depends on it.
+Use `-pl` to restrict the reactor:
+
+```bash
+mvn j2cl:watch -P showcase
+mvn j2cl:watch -pl app
+```
+
 ---
 
 ## Build Pipeline
