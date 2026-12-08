@@ -62,7 +62,8 @@ public class BundleJarTask extends TaskInput {
     public void process() {
         TaskOutput selfBundled = input(dependency, OutputTypes.BUNDLED_JS);
         List<Dependency> allDeps = getFlattenDependencies();
-        TaskOutput depsBundled = input(allDeps, OutputTypes.BUNDLED_JS);
+        // In load order: input keeps the dependencies' order, so each bundle follows those it needs
+        TaskOutput depsBundled = input(topologicalSort(allDeps), OutputTypes.BUNDLED_JS);
 
         TaskOutput selfTranspiled = input(dependency, OutputTypes.TRANSPILED_JS);
         TaskOutput depsTranspiled = input(allDeps, OutputTypes.TRANSPILED_JS);
@@ -75,7 +76,7 @@ public class BundleJarTask extends TaskInput {
         try {
             Files.createDirectories(scriptDir);
 
-            List<Path> orderedBundleFiles = collectBundleFilesInOrder(selfBundled, depsBundled, allDeps);
+            List<Path> orderedBundleFiles = collectBundleFilesInOrder(selfBundled, depsBundled);
 
             for (Path bundleFile : orderedBundleFiles) {
                 Path targetFile = scriptDir.resolve(bundleFile.getFileName());
@@ -119,59 +120,27 @@ public class BundleJarTask extends TaskInput {
         }
     }
 
-    private List<Path> collectBundleFilesInOrder(TaskOutput selfBundled, TaskOutput depsBundled, List<Dependency> allDeps) {
-        List<FileEntry> selfBundles = selfBundled.filter(BUNDLE_JS).files();
-        List<FileEntry> depBundles = depsBundled.filter(BUNDLE_JS).files();
-
-        Map<String, List<FileEntry>> bundlesByDep = new LinkedHashMap<>();
-        for (FileEntry fe : depBundles) {
-            String depKey = extractDepKeyFromPath(fe);
-            bundlesByDep.computeIfAbsent(depKey, k -> new ArrayList<>()).add(fe);
-        }
-
+    /**
+     * The dependencies' non-empty bundles in the order of depsBundled (load order), then this artifact's. Taken from
+     * each dependency's own output rather than recognized by path, so they are found wherever its stage lives (the
+     * build's cache or sharedCacheDir).
+     */
+    private List<Path> collectBundleFilesInOrder(TaskOutput selfBundled, TaskOutput depsBundled) {
         List<Path> ordered = new ArrayList<>();
-        Set<String> added = new HashSet<>();
-
-        List<Dependency> sorted = topologicalSort(allDeps);
-        for (Dependency dep : sorted) {
-            String key = dep.key();
-            if (added.contains(key)) continue;
-            added.add(key);
-            List<FileEntry> bundles = bundlesByDep.get(key);
-            if (bundles != null) {
-                for (FileEntry fe : bundles) {
-                    try {
-                        if (Files.size(fe.getAbsolutePath()) > 0) {
-                            ordered.add(fe.getAbsolutePath());
-                        }
-                    } catch (IOException e) {
-                        ordered.add(fe.getAbsolutePath());
-                    }
-                }
-            }
-        }
-
-        for (FileEntry fe : selfBundles) {
+        Set<Path> added = new HashSet<>();
+        for (FileEntry fe : Stream.concat(depsBundled.filter(BUNDLE_JS).files().stream(),
+                                          selfBundled.filter(BUNDLE_JS).files().stream()).toList()) {
+            Path bundle = fe.getAbsolutePath();
+            if (!added.add(bundle)) continue;
             try {
-                if (Files.size(fe.getAbsolutePath()) > 0) {
-                    ordered.add(fe.getAbsolutePath());
+                if (Files.size(bundle) > 0) {
+                    ordered.add(bundle);
                 }
             } catch (IOException e) {
-                ordered.add(fe.getAbsolutePath());
+                ordered.add(bundle);
             }
         }
-
         return ordered;
-    }
-
-    private String extractDepKeyFromPath(FileEntry fe) {
-        Path absPath = fe.getAbsolutePath();
-        for (int i = 0; i < absPath.getNameCount(); i++) {
-            if (absPath.getName(i).toString().equals("j2cl-plugin-cache") && i + 1 < absPath.getNameCount()) {
-                return absPath.getName(i + 1).toString();
-            }
-        }
-        return absPath.getParent().getParent().getFileName().toString();
     }
 
     private List<Dependency> topologicalSort(List<Dependency> deps) {
