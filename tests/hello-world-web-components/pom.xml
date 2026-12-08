@@ -5,7 +5,7 @@
     <parent>
         <groupId>org.treblereel.j2cl.plugin.tests</groupId>
         <artifactId>j2cl-plugin-tests</artifactId>
-        <version>0.24.3-stackfloss.3</version>
+        <version>0.24.3-stackfloss.4</version>
     </parent>
 
     <artifactId>hello-world-web-components</artifactId>
@@ -34,7 +34,7 @@
             <plugin>
                 <groupId>org.treblereel.j2cl.plugin</groupId>
                 <artifactId>j2cl-maven-plugin</artifactId>
-                <version>0.24.3-stackfloss.3</version>
+                <version>0.24.3-stackfloss.4</version>
                 <executions>
                     <execution>
                         <id>compile</id>

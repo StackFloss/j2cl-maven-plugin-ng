@@ -6,7 +6,7 @@
 
     <groupId>org.treblereel.j2cl.plugin.samples</groupId>
     <artifactId>multi-module-sample</artifactId>
-    <version>0.24.3-stackfloss.3</version>
+    <version>0.24.3-stackfloss.4</version>
     <packaging>pom</packaging>
     <name>Sample: Multi-Module</name>
 
@@ -27,7 +27,7 @@
                 <plugin>
                     <groupId>org.treblereel.j2cl.plugin</groupId>
                     <artifactId>j2cl-maven-plugin</artifactId>
-                    <version>0.24.3-stackfloss.3</version>
+                    <version>0.24.3-stackfloss.4</version>
                 </plugin>
             </plugins>
         </pluginManagement>
