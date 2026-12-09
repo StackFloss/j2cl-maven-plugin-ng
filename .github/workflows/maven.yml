@@ -67,6 +67,12 @@ jobs:
     - name: Check published JS and WASM in Chrome
       run: mvn -B -pl plugin test -Dtest=BuildOutputIntegrationTest "-Dj2cl.integration=true" "-Dcheckstyle.skip"
 
+    - name: Run j2cl:watch on a multi-module build
+      run: mvn -B -pl plugin test -Dtest=WatchModeIntegrationTest "-Dj2cl.integration=true" "-Dcheckstyle.skip"
+
+    - name: Check that a failing J2CL test fails the build
+      run: mvn -B -pl plugin test -Dtest=FailingTestIntegrationTest "-Dj2cl.integration=true" "-Dcheckstyle.skip"
+
   checkstyle:
     runs-on: ubuntu-latest
 

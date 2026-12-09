@@ -28,6 +28,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.logging.Level;
 import java.util.stream.Stream;
+import java.util.stream.StreamSupport;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -134,8 +135,13 @@ public class TestJ2clPluginMojo extends AbstractJ2clPluginMojo {
     private static final PathMatcher EXTERNS = path -> path.startsWith(META_INF_EXTERNS)
             || EXTERNS_JS.matches(path);
 
+    private static final Path PUBLIC = Paths.get("public");
+    /** Static resources, published as they are: a {@code .js} file among them is not a Closure input. */
+    private static final PathMatcher IN_PUBLIC = path ->
+            StreamSupport.stream(path.spliterator(), false).anyMatch(PUBLIC::equals);
+
     private static final PathMatcher PLAIN_JS_SOURCES = path -> {
-        if (IN_META_INF.matches(path)) return false;
+        if (IN_META_INF.matches(path) || IN_PUBLIC.matches(path)) return false;
         return JS_SOURCES.matches(path) && !NATIVE_JS.matches(path) && !EXTERNS_JS.matches(path);
     };
 
@@ -343,6 +349,12 @@ public class TestJ2clPluginMojo extends AbstractJ2clPluginMojo {
         }
 
         buildLog.info("Phase 3: Running tests...");
+        try {
+            Path scripts = Paths.get(webappDirectory).resolve(initialScriptFilename).getParent();
+            copyPublicResources(outputDir, testDep, allDeps, scripts != null ? scripts : Paths.get(webappDirectory));
+        } catch (IOException e) {
+            throw new MojoExecutionException("Failed to publish static resources for tests", e);
+        }
 
         HttpServer server = null;
         WebDriver driver = null;
@@ -385,9 +397,9 @@ public class TestJ2clPluginMojo extends AbstractJ2clPluginMojo {
                     if (!isSuccess(driver)) {
                         analyzeLog(driver, buildLog);
                         failedTests.put(testClass, generatedTest);
-                        buildLog.error("Test failed: " + testClass);
+                        buildLog.error("Test failed: " + testClass + testCounts(driver));
                     } else {
-                        buildLog.info("Test passed: " + testClass);
+                        buildLog.info("Test passed: " + testClass + testCounts(driver));
                     }
                 } catch (Exception ex) {
                     failedTests.put(testClass, generatedTest);
@@ -460,6 +472,50 @@ public class TestJ2clPluginMojo extends AbstractJ2clPluginMojo {
         }
 
         return inputs;
+    }
+
+    /**
+     * Publishes the static resources of the tested module and of its dependencies next to the test pages, as the
+     * build goal publishes them next to the application script, so that a test can fetch them.
+     */
+    private void copyPublicResources(Path outputDir, TestReactorDependency testDep, List<Dependency> allDeps,
+                                     Path target) throws IOException {
+        List<String> keys = new ArrayList<>();
+        keys.add(testDep.key());
+        allDeps.forEach(dep -> keys.add(dep.key()));
+        for (String key : keys) {
+            Path unzipped = outputDir.resolve(key).resolve("unzipped");
+            if (!Files.isDirectory(unzipped)) {
+                continue;
+            }
+            try (Stream<Path> walk = Files.walk(unzipped)) {
+                for (Path file : (Iterable<Path>) walk.filter(Files::isRegularFile)::iterator) {
+                    Path published = publicResourcePath(unzipped.relativize(file));
+                    if (published != null) {
+                        Path copy = target.resolve(published.toString());
+                        Files.createDirectories(copy.getParent());
+                        Files.copy(file, copy, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Returns where a file of a module is published, relative to the scripts: what follows its {@code public}
+     * directory or {@code META-INF/resources}; {@code null} for a file that is not a static resource.
+     */
+    static Path publicResourcePath(Path path) {
+        for (int i = 0; i < path.getNameCount() - 1; i++) {
+            if (PUBLIC.equals(path.getName(i))) {
+                return path.subpath(i + 1, path.getNameCount());
+            }
+        }
+        Path resources = META_INF.resolve("resources");
+        if (path.startsWith(resources) && path.getNameCount() > resources.getNameCount()) {
+            return path.subpath(resources.getNameCount(), path.getNameCount());
+        }
+        return null;
     }
 
     private void collectJsFromOutputDir(Path outputDir, String depKey, String outputType,
@@ -927,6 +983,30 @@ public class TestJ2clPluginMojo extends AbstractJ2clPluginMojo {
 
     private static boolean isSuccess(WebDriver d) {
         return (Boolean) ((JavascriptExecutor) d).executeScript("return window.G_testRunner.isSuccess()");
+    }
+
+    /**
+     * Returns how many test methods the finished page ran, as a suffix for the result line: a test class that
+     * passes says nothing about the number of methods that were executed in the browser.
+     */
+    static String testCounts(WebDriver d) {
+        Object counts;
+        try {
+            counts = ((JavascriptExecutor) d).executeScript(
+                    "try { var r = window.G_testRunner.testCase.getResult();"
+                            + " return [r.runCount, r.totalCount, r.successCount]; } catch (e) { return null; }");
+        } catch (RuntimeException e) {
+            return "";
+        }
+        // The names are gone when the test was compiled with property renaming.
+        if (!(counts instanceof List<?> values) || values.size() != 3
+                || !values.stream().allMatch(Number.class::isInstance)) {
+            return "";
+        }
+        long run = ((Number) values.get(0)).longValue();
+        long total = ((Number) values.get(1)).longValue();
+        long passed = ((Number) values.get(2)).longValue();
+        return " (" + run + " of " + total + " test methods run, " + passed + " passed)";
     }
 
     private static boolean isFinished(WebDriver d) {

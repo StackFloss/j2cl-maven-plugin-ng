@@ -20,8 +20,7 @@ import elemental2.promise.Promise;
 import org.junit.Test;
 
 /**
- * Test has to be run by hand, htmlunit doesn't support fetch:
- * https://github.com/HtmlUnit/htmlunit/issues/78
+ * Runs in Chrome: htmlunit doesn't support fetch, https://github.com/HtmlUnit/htmlunit/issues/78
  */
 @J2clTestInput(AppTest.class)
 public class AppTest {

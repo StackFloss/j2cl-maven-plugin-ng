@@ -18,7 +18,7 @@
     <modules>
         <module>multi-module-application</module>
         <module>simple-htmlunit-test</module>
-        <module>failing-htmlunit-test</module>
+        <!-- failing-htmlunit-test is left out: its build has to fail, see FailingTestIntegrationTest. -->
         <module>multiple-test-packages</module>
         <module>java17-features</module>
         <module>java-assertions</module>
@@ -48,6 +48,20 @@
         <maven.compiler.target>21</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     </properties>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <!-- The test classes here are J2CL tests: j2cl:test runs them in a browser. Running them on
+                         the JVM as well would report "Tests run" for code that J2CL never compiled. -->
+                    <skip>true</skip>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
 
     <dependencyManagement>
         <dependencies>

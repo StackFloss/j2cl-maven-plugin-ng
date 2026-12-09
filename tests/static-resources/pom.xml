@@ -75,9 +75,8 @@
                             <goal>test</goal>
                         </goals>
                         <configuration>
-                            <!-- Static resource handling (public/ dir) not yet implemented;
-                                 also HtmlUnit doesn't support fetch() which these tests use -->
-                            <skip>true</skip>
+                            <!-- The tests use fetch(), which HtmlUnit does not support. -->
+                            <webdriver>chrome</webdriver>
                         </configuration>
                     </execution>
                 </executions>

@@ -11,11 +11,9 @@
 
     <artifactId>failing-htmlunit-test</artifactId>
     <name>Test: Failing Test (Expected)</name>
+    <!-- Not a module of the tests reactor: this build has to fail. FailingTestIntegrationTest runs it on its own
+         and checks that j2cl:test reports the failing test and fails the build. -->
     <description>Validates test failure detection and error reporting</description>
-
-    <properties>
-        <maven.test.skip>true</maven.test.skip>
-    </properties>
 
     <dependencies>
         <dependency>
@@ -56,10 +54,6 @@
                         </goals>
                     </execution>
                 </executions>
-                <configuration>
-                    <!-- This test is expected to fail; skip by default, run manually with -DskipTests=false -->
-                    <skipTests>true</skipTests>
-                </configuration>
             </plugin>
         </plugins>
     </build>
