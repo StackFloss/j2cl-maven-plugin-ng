@@ -816,10 +816,28 @@ If you find a bug or have a feature request, please [open an issue](https://gith
 
 ## Releasing
 
-To publish a release to Maven Central:
+Pushing a tag `r<version>` publishes that version of the plugin to Maven Central:
 
 ```bash
-mvn clean deploy -Prelease
+git tag r0.25.0
+git push origin r0.25.0
+```
+
+The [release workflow](.github/workflows/release.yml) takes the version from the tag, so the POMs stay at
+`9999-SNAPSHOT`. It runs the plugin's unit tests, signs the artifacts and publishes them without a manual step
+in the Central Portal; a published version cannot be removed or replaced. The workflow needs these repository
+secrets:
+
+| Secret | Value |
+|--------|-------|
+| `CENTRAL_USERNAME`, `CENTRAL_PASSWORD` | A user token of the Central Portal |
+| `GPG_PRIVATE_KEY` | The armored private key: `gpg --armor --export-secret-keys <key id>` |
+| `GPG_PASSPHRASE` | The passphrase of that key |
+
+To publish from a local machine instead, set the version and run:
+
+```bash
+mvn clean deploy -Prelease -pl plugin
 ```
 
 The `release` profile activates:

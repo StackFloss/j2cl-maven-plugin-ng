@@ -23,4 +23,16 @@ class CiWorkflowTest {
         assertTrue(workflow.contains("-Dtest=WatchModeIntegrationTest \"-Dj2cl.integration=true\""));
         assertTrue(workflow.contains("-Dtest=FailingTestIntegrationTest \"-Dj2cl.integration=true\""));
     }
+
+    @Test
+    void releasesThePluginWhenAReleaseTagIsPushed() throws Exception {
+        Path base = Path.of(System.getProperty("basedir")).getParent();
+        String workflow = Files.readString(base.resolve(".github/workflows/release.yml"));
+        assertTrue(workflow.contains("tags: [ 'r[0-9]*' ]"));
+        assertFalse(workflow.contains("branches:"), "A push to a branch must not publish a release");
+        assertTrue(workflow.contains("versions-maven-plugin"), "The POMs carry the development version");
+        assertTrue(workflow.contains("mvn -B -P release -pl plugin deploy"));
+        assertFalse(workflow.contains("-DskipTests"));
+        assertFalse(workflow.contains("-Dgpg.skip"));
+    }
 }
