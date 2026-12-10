@@ -272,6 +272,9 @@ public abstract class AbstractJ2clPluginMojo extends AbstractMojo {
         defaultDependencyReplacement.put("com.google.gwt:gwt-user", null);
         defaultDependencyReplacement.put("com.google.gwt:gwt-dev", null);
         defaultDependencyReplacement.put("com.google.gwt:gwt-servlet", null);
+        // jsinterop-base depends on the J2CL runtime it was built with; the plugin supplies its own.
+        defaultDependencyReplacement.put("org.kie.j2cl.tools:jre", null);
+        defaultDependencyReplacement.put("org.kie.j2cl.tools:gwt-internal-annotations", null);
 
         ArtifactResolver artifactResolver = new ArtifactResolver(
                 project,

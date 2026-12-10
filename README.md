@@ -709,6 +709,11 @@ The plugin automatically replaces certain dependencies for J2CL compatibility:
 | `com.google.gwt:gwt-user` | _(excluded)_ |
 | `com.google.gwt:gwt-dev` | _(excluded)_ |
 | `com.google.gwt:gwt-servlet` | _(excluded)_ |
+| `org.kie.j2cl.tools:jre` | _(excluded)_ |
+| `org.kie.j2cl.tools:gwt-internal-annotations` | _(excluded)_ |
+
+The last two are the J2CL runtime that `jsinterop-base` was built with; the plugin supplies its own
+(`jreJar`, `internalAnnotationsJar`).
 
 ---
 
