@@ -15,6 +15,8 @@ import java.util.stream.Stream;
 import io.methvin.watcher.DirectoryChangeEvent;
 import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -125,13 +127,15 @@ class ChangeWatcherTest {
         }
     }
 
+    /** Only FSEvents delivers events about writes made before it started. */
     @Test
+    @EnabledOnOs(OS.MAC)
     void ignoresEventsAboutWritesMadeBeforeTheStart() throws Exception {
         Path root = Files.createDirectories(temp.toRealPath().resolve("src"));
         Path written = Files.writeString(root.resolve("Before.java"), "class Before {}");
         Files.setLastModifiedTime(written, FileTime.from(Instant.now().minusSeconds(1)));
 
-        try (ChangeWatcher watcher = ChangeWatcher.start(List.of(root), warnings::add)) {
+        try (ChangeWatcher watcher = ChangeWatcher.start(List.of(root), warnings::add, ChangeWatcher.OS_DEFAULT)) {
             DirectoryChangeEvent modified = new DirectoryChangeEvent(
                     DirectoryChangeEvent.EventType.MODIFY, false, written, null, 1, root);
             assertTrue(watcher.isStale(modified), "Written before the start");
@@ -140,6 +144,23 @@ class ChangeWatcherTest {
             assertFalse(watcher.isStale(modified), "Written after the start");
             assertFalse(watcher.isStale(new DirectoryChangeEvent(
                     DirectoryChangeEvent.EventType.DELETE, false, root.resolve("Gone.java"), null, 1, root)));
+        }
+    }
+
+    /**
+     * Linux sets modification times from a clock that lags the one {@link Instant#now()} reads by up to a tick, so
+     * a file written right after the start can look older than the start. Services other than FSEvents never report
+     * earlier writes, so nothing they report is filtered.
+     */
+    @Test
+    void keepsEveryEventOfOtherServices() throws Exception {
+        Path root = Files.createDirectories(temp.toRealPath().resolve("src"));
+        Path written = Files.writeString(root.resolve("Edited.java"), "class Edited {}");
+
+        try (ChangeWatcher watcher = ChangeWatcher.start(List.of(root), warnings::add, () -> null)) {
+            Files.setLastModifiedTime(written, FileTime.from(Instant.now().minusSeconds(1)));
+            assertFalse(watcher.isStale(new DirectoryChangeEvent(
+                    DirectoryChangeEvent.EventType.MODIFY, false, written, null, 1, root)));
         }
     }
 

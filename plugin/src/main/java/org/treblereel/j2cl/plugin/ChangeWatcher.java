@@ -92,6 +92,8 @@ final class ChangeWatcher implements AutoCloseable {
     /** The watched directory roots with their file keys, which tell a root from a directory created in its place. */
     private final Map<Path, Object> directoryRoots = new ConcurrentHashMap<>();
     private volatile boolean closed;
+    /** Whether the directory service delivers events about writes made before it started, as FSEvents does. */
+    private volatile boolean reportsEarlierWrites;
     private DirectoryWatcher directoryWatcher;
     private WatchService fileWatcher;
 
@@ -150,6 +152,7 @@ final class ChangeWatcher implements AutoCloseable {
 
     private DirectoryWatcher startDirectoryWatcher(List<Path> directories, WatchService service)
             throws IOException {
+        reportsEarlierWrites = service instanceof MacOSXListeningWatchService;
         DirectoryWatcher watcher = DirectoryWatcher.builder()
                 .paths(directories)
                 // Hashing would read every file under the roots at start and again on each event.
@@ -212,9 +215,13 @@ final class ChangeWatcher implements AutoCloseable {
      * FSEvents also delivers, right after a stream starts, the events of writes made shortly before it; they
      * would rebuild what the initial compilation has just read. Such an event names a file that was last
      * modified before watching started.
+     * <p>
+     * Other services never report earlier writes, so none of their events is stale. Checking them anyway would
+     * drop real edits: Linux sets modification times from a clock that lags {@link Instant#now()} by up to a
+     * tick, so a file written right after the start can look older than the start.
      */
     boolean isStale(DirectoryChangeEvent event) {
-        if (event.eventType() != DirectoryChangeEvent.EventType.CREATE
+        if (!reportsEarlierWrites || event.eventType() != DirectoryChangeEvent.EventType.CREATE
                 && event.eventType() != DirectoryChangeEvent.EventType.MODIFY || event.path() == null
                 || Instant.now().isAfter(started.plus(STALE_EVENT_WINDOW))) {
             return false;
