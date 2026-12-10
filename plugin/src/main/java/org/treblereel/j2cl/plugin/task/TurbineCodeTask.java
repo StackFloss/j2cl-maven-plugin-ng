@@ -75,8 +75,9 @@ public class TurbineCodeTask extends ByteCodeTask {
                 });
             }
         } catch (TurbineError e) {
+            // The build log shows only this message, so it carries Turbine's diagnostics.
             throw new RuntimeException(
-                    "Turbine compilation failed at dependency " + dependency.key(), e);
+                    "Turbine compilation failed at dependency " + dependency.key() + ": " + e.getMessage(), e);
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
