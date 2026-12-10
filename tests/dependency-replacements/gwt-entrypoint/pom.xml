@@ -5,7 +5,7 @@
     <parent>
         <groupId>org.treblereel.j2cl.plugin.tests</groupId>
         <artifactId>dependency-replacements</artifactId>
-        <version>0.24.1</version>
+        <version>9999-SNAPSHOT</version>
     </parent>
 
     <artifactId>dependency-replacements-gwt-entrypoint</artifactId>

@@ -3,6 +3,7 @@ package org.treblereel.j2cl.plugin.context;
 import java.io.File;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -20,7 +21,10 @@ import org.apache.maven.project.ProjectBuildingRequest;
 import org.eclipse.aether.RepositorySystem;
 import org.eclipse.aether.RepositorySystemSession;
 import org.eclipse.aether.artifact.Artifact;
+import org.eclipse.aether.artifact.ArtifactType;
+import org.eclipse.aether.artifact.ArtifactTypeRegistry;
 import org.eclipse.aether.artifact.DefaultArtifact;
+import org.eclipse.aether.artifact.DefaultArtifactType;
 import org.eclipse.aether.repository.RemoteRepository;
 import org.eclipse.aether.resolution.ArtifactRequest;
 import org.eclipse.aether.resolution.ArtifactResolutionException;
@@ -44,9 +48,26 @@ public class ArtifactResolver {
     private final ProjectBuilder projectBuilder;
     private final MavenSession mavenSession;
     private final DependencyMediation dependencyMediation;
+    private final boolean includeCompileSourceRoots;
+
+    public MavenSession getMavenSession() {
+        return mavenSession;
+    }
+
+    public boolean isIncludeCompileSourceRoots() {
+        return includeCompileSourceRoots;
+    }
 
     public ArtifactResolver(MavenProject project, RepositorySystem repoSystem, List<RemoteRepository> remoteRepos, RepositorySystemSession repoSession,
                             MavenSession session, ProjectBuilder projectBuilder, Map<String, org.apache.maven.artifact.Artifact> defaultDependencyReplacement, BuildLog logger) {
+        this(project, repoSystem, remoteRepos, repoSession, session, projectBuilder,
+                defaultDependencyReplacement, logger, false);
+    }
+
+    public ArtifactResolver(MavenProject project, RepositorySystem repoSystem, List<RemoteRepository> remoteRepos, RepositorySystemSession repoSession,
+                            MavenSession session, ProjectBuilder projectBuilder, Map<String, org.apache.maven.artifact.Artifact> defaultDependencyReplacement,
+                            BuildLog logger, boolean includeCompileSourceRoots) {
+        this.includeCompileSourceRoots = includeCompileSourceRoots;
         this.project = project;
         this.repositorySystem = repoSystem;
         this.remoteRepos = remoteRepos;
@@ -83,7 +104,7 @@ public class ArtifactResolver {
                     .filter(Objects::nonNull)
                     .map(this::toDependency)
                     .filter(Objects::nonNull)
-                    .collect(Collectors.toSet());
+                    .collect(Collectors.toCollection(LinkedHashSet::new));
         } catch (ProjectBuildingException e) {
             throw new RuntimeException("Failed to build project for artifact " + artifact, e);
         }
@@ -96,7 +117,7 @@ public class ArtifactResolver {
             org.apache.maven.artifact.Artifact replacement = defaultDependencyReplacement.get(key);
             return replacement == null ? null : new JarDependency(getDependency(replacement), this);
         }
-        if (isInReactor(artifact)) {
+        if (isInReactor(artifact) && !artifact.hasClassifier() && "jar".equals(artifact.getType())) {
             return new ReactorDependency(getMavenProject(artifact), this);
         }
         return new JarDependency(artifact, this);
@@ -137,6 +158,10 @@ public class ArtifactResolver {
         }
     }
 
+    public List<MavenProject> getUpstreamProjects() {
+        return dependencyGraph.getUpstreamProjects(project, true);
+    }
+
     public List<ReactorDependency> getReactorDependencies(MavenProject project) {
         return dependencyGraph.getUpstreamProjects(project, false)
                 .stream()
@@ -146,11 +171,11 @@ public class ArtifactResolver {
     }
 
     public boolean isInReactor(org.apache.maven.artifact.Artifact artifact) {
-        return isInReactor(artifact.getGroupId(), artifact.getArtifactId(), artifact.getVersion());
+        return isInReactor(artifact.getGroupId(), artifact.getArtifactId(), artifact.getBaseVersion());
     }
 
     public boolean isInReactor(Artifact artifact) {
-        return isInReactor(artifact.getGroupId(), artifact.getArtifactId(), artifact.getVersion());
+        return isInReactor(artifact.getGroupId(), artifact.getArtifactId(), artifact.getBaseVersion());
     }
 
     public boolean isInReactor(String groupId, String artifactId, String version) {
@@ -165,11 +190,11 @@ public class ArtifactResolver {
     }
 
     public MavenProject getMavenProject(org.apache.maven.artifact.Artifact artifact) {
-        return getMavenProject(artifact.getGroupId(), artifact.getArtifactId(), artifact.getVersion());
+        return getMavenProject(artifact.getGroupId(), artifact.getArtifactId(), artifact.getBaseVersion());
     }
 
     public MavenProject getMavenProject(Artifact artifact) {
-        return getMavenProject(artifact.getGroupId(), artifact.getArtifactId(), artifact.getVersion());
+        return getMavenProject(artifact.getGroupId(), artifact.getArtifactId(), artifact.getBaseVersion());
     }
 
     public MavenProject getMavenProject(String groupId, String artifactId, String version) {
@@ -197,10 +222,10 @@ public class ArtifactResolver {
             if (depArtifacts == null && resolved.getArtifacts() != null) {
                 Set<String> directDepKeys = project.getDependencies().stream()
                         .map(d -> d.getGroupId() + ":" + d.getArtifactId())
-                        .collect(Collectors.toSet());
+                        .collect(Collectors.toCollection(LinkedHashSet::new));
                 depArtifacts = resolved.getArtifacts().stream()
                         .filter(a -> directDepKeys.contains(a.getGroupId() + ":" + a.getArtifactId()))
-                        .collect(Collectors.toSet());
+                        .collect(Collectors.toCollection(LinkedHashSet::new));
             }
             if (depArtifacts == null) {
                 depArtifacts = Set.of();
@@ -273,14 +298,36 @@ public class ArtifactResolver {
      * @throws MojoExecutionException
      */
     public File getJarWithMavenCoords(String coords) throws MojoExecutionException {
+        return resolveFile(new DefaultArtifact(coords));
+    }
+
+    public File getJarWithMavenCoords(String groupId, String artifactId, String version,
+                                      String type, String classifier) throws MojoExecutionException {
+        return resolveFile(typedArtifact(groupId, artifactId, version, type, classifier,
+                repoSession.getArtifactTypeRegistry()));
+    }
+
+    static Artifact typedArtifact(String groupId, String artifactId, String version,
+                                  String type, String classifier,
+                                  ArtifactTypeRegistry registry) {
+        String effectiveType = type == null || type.isBlank() ? "jar" : type;
+        ArtifactType artifactType = registry.get(effectiveType);
+        if (artifactType == null) {
+            artifactType = new DefaultArtifactType(effectiveType);
+        }
+        String effectiveClassifier = classifier == null || classifier.isBlank() ? null : classifier;
+        return new DefaultArtifact(groupId, artifactId, effectiveClassifier, null, version, artifactType);
+    }
+
+    private File resolveFile(Artifact artifact) throws MojoExecutionException {
         ArtifactRequest request = new ArtifactRequest()
                 .setRepositories(remoteRepos)
-                .setArtifact(new DefaultArtifact(coords));
+                .setArtifact(artifact);
 
         try {
             return repositorySystem.resolveArtifact(repoSession, request).getArtifact().getFile();
         } catch (ArtifactResolutionException e) {
-            throw new MojoExecutionException("Failed to find artifact " + coords, e);
+            throw new MojoExecutionException("Failed to find artifact " + artifact, e);
         }
     }
 

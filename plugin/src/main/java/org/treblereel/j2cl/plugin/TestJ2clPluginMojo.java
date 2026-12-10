@@ -7,9 +7,7 @@ import java.io.FileReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.io.OutputStream;
 import java.io.Reader;
-import java.net.InetSocketAddress;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -30,6 +28,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.logging.Level;
 import java.util.stream.Stream;
+import java.util.stream.StreamSupport;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -40,6 +39,7 @@ import com.google.javascript.jscomp.CompilationLevel;
 import com.google.javascript.jscomp.Compiler;
 import com.google.javascript.jscomp.CompilerOptions;
 import com.google.javascript.jscomp.DependencyOptions;
+import com.google.javascript.jscomp.JSChunk;
 import com.google.javascript.jscomp.JSError;
 import com.google.javascript.jscomp.Result;
 import com.google.javascript.jscomp.SourceFile;
@@ -66,6 +66,7 @@ import org.openqa.selenium.support.ui.FluentWait;
 import org.treblereel.j2cl.plugin.config.BuildConfig;
 import org.treblereel.j2cl.plugin.context.ArtifactResolver;
 import org.treblereel.j2cl.plugin.context.BuildContext;
+import org.treblereel.j2cl.plugin.context.ReactorCacheInvalidation;
 import org.treblereel.j2cl.plugin.log.BuildLog;
 import org.treblereel.j2cl.plugin.log.MavenBuildLog;
 import org.treblereel.j2cl.plugin.model.Dependency;
@@ -76,9 +77,11 @@ import org.treblereel.j2cl.plugin.task.OutputTypes;
 import org.treblereel.j2cl.plugin.task.TaskInput;
 import org.treblereel.j2cl.plugin.task.TaskInputFactory;
 import org.treblereel.j2cl.plugin.tools.AptPath;
+import org.treblereel.j2cl.plugin.tools.ClosureCompiler;
 import org.treblereel.j2cl.plugin.tools.ClosureCompilerWarningsGuard;
 import org.treblereel.j2cl.plugin.tools.JavacInternals;
 import org.treblereel.j2cl.plugin.tools.ServiceFileReader;
+import org.treblereel.j2cl.plugin.utils.FileUtils;
 import org.treblereel.j2cl.plugin.xbt.XtbResolver;
 
 @Mojo(
@@ -115,6 +118,14 @@ public class TestJ2clPluginMojo extends AbstractJ2clPluginMojo {
     @Parameter(defaultValue = "ECMASCRIPT5", property = "languageOut")
     protected String languageOut;
 
+    /**
+     * Compile all tests in one Closure run, emitting a shared chunk plus one small chunk per test,
+     * instead of one full Closure compilation per test class. Set to {@code false} to fall back to
+     * per-test compilation.
+     */
+    @Parameter(defaultValue = "true", property = "j2cl.test.chunks")
+    protected boolean testChunks;
+
     private static final PathMatcher JS_SOURCES = p -> p.getFileName().toString().endsWith(".js");
     private static final PathMatcher NATIVE_JS = p -> p.getFileName().toString().endsWith(".native.js");
     private static final PathMatcher EXTERNS_JS = p -> p.getFileName().toString().endsWith(".externs.js");
@@ -124,8 +135,13 @@ public class TestJ2clPluginMojo extends AbstractJ2clPluginMojo {
     private static final PathMatcher EXTERNS = path -> path.startsWith(META_INF_EXTERNS)
             || EXTERNS_JS.matches(path);
 
+    private static final Path PUBLIC = Paths.get("public");
+    /** Static resources, published as they are: a {@code .js} file among them is not a Closure input. */
+    private static final PathMatcher IN_PUBLIC = path ->
+            StreamSupport.stream(path.spliterator(), false).anyMatch(PUBLIC::equals);
+
     private static final PathMatcher PLAIN_JS_SOURCES = path -> {
-        if (IN_META_INF.matches(path)) return false;
+        if (IN_META_INF.matches(path) || IN_PUBLIC.matches(path)) return false;
         return JS_SOURCES.matches(path) && !NATIVE_JS.matches(path) && !EXTERNS_JS.matches(path);
     };
 
@@ -166,10 +182,14 @@ public class TestJ2clPluginMojo extends AbstractJ2clPluginMojo {
         defaultDependencyReplacement.put("com.google.gwt:gwt-user", null);
         defaultDependencyReplacement.put("com.google.gwt:gwt-dev", null);
         defaultDependencyReplacement.put("com.google.gwt:gwt-servlet", null);
+        // jsinterop-base depends on the J2CL runtime it was built with; the plugin supplies its own.
+        defaultDependencyReplacement.put("org.kie.j2cl.tools:jre", null);
+        defaultDependencyReplacement.put("org.kie.j2cl.tools:gwt-internal-annotations", null);
 
         ArtifactResolver artifactResolver = new ArtifactResolver(
                 project, repoSystem, remoteRepos, repoSession, session,
-                projectBuilder, defaultDependencyReplacement, buildLog
+                projectBuilder, defaultDependencyReplacement, buildLog,
+                "IGNORE_MAVEN".equalsIgnoreCase(annotationProcessorMode)
         );
 
         // --- Assemble test classpath (includes junit-processor, junit-runtime, junit-annotations) ---
@@ -258,17 +278,9 @@ public class TestJ2clPluginMojo extends AbstractJ2clPluginMojo {
 
         ReactorDependency mainDep = new ReactorDependency(project, artifactResolver);
 
-        if ("IGNORE_MAVEN".equalsIgnoreCase(annotationProcessorMode)) {
-            Path mainSource = Paths.get(project.getBuild().getSourceDirectory());
-            for (String root : project.getCompileSourceRoots()) {
-                Path rootPath = Paths.get(root);
-                if (!rootPath.equals(mainSource) && Files.exists(rootPath)) {
-                    mainDep.addAdditionalSourceDirectory(rootPath);
-                }
-            }
-        }
-
-        TestReactorDependency testDep = new TestReactorDependency(project, artifactResolver, mainDep);
+        // IGNORE_MAVEN consumes the outputs of Maven's processors instead of running them again.
+        TestReactorDependency testDep = new TestReactorDependency(project, artifactResolver, mainDep,
+                "IGNORE_MAVEN".equalsIgnoreCase(annotationProcessorMode));
         // The emulation JARs are compiler classpath entries, but their Java sources must also be task dependencies
         // so Closure and WASM receive the org.junit.Assert and junit.framework.TestCase implementations.
         testDep.addDependency(new JarDependency(junitEmulSources, artifactResolver));
@@ -279,6 +291,8 @@ public class TestJ2clPluginMojo extends AbstractJ2clPluginMojo {
             return;
         }
 
+        ReactorCacheInvalidation.invalidate(
+                testDep, testBuildContext.getOutputDirectory());
         try {
             if (isWasm) {
                 TaskInputFactory.create(testDep, testBuildContext, OutputTypes.WASM_OPTIMIZED, buildLog)
@@ -338,35 +352,17 @@ public class TestJ2clPluginMojo extends AbstractJ2clPluginMojo {
         }
 
         buildLog.info("Phase 3: Running tests...");
+        try {
+            Path scripts = Paths.get(webappDirectory).resolve(initialScriptFilename).getParent();
+            copyPublicResources(outputDir, testDep, allDeps, scripts != null ? scripts : Paths.get(webappDirectory));
+        } catch (IOException e) {
+            throw new MojoExecutionException("Failed to publish static resources for tests", e);
+        }
 
         HttpServer server = null;
         WebDriver driver = null;
         try {
-            server = HttpServer.create(new InetSocketAddress(0), 0);
-            Path webRoot = Paths.get(webappDirectory);
-            server.createContext("/", exchange -> {
-                Path file = webRoot.resolve(exchange.getRequestURI().getPath().substring(1));
-                if (Files.exists(file) && !Files.isDirectory(file)) {
-                    byte[] bytes = Files.readAllBytes(file);
-                    String name = file.getFileName().toString();
-                    String contentType;
-                    if (name.endsWith(".html")) contentType = "text/html";
-                    else if (name.endsWith(".js")) contentType = "application/javascript";
-                    else if (name.endsWith(".wasm")) contentType = "application/wasm";
-                    else {
-                        contentType = Files.probeContentType(file);
-                        if (contentType == null) contentType = "application/octet-stream";
-                    }
-                    exchange.getResponseHeaders().set("Content-Type", contentType);
-                    exchange.sendResponseHeaders(200, bytes.length);
-                    try (OutputStream os = exchange.getResponseBody()) {
-                        os.write(bytes);
-                    }
-                } else {
-                    exchange.sendResponseHeaders(404, -1);
-                    exchange.close();
-                }
-            });
+            server = TestHttpServer.create(Paths.get(webappDirectory));
             server.start();
             int port = server.getAddress().getPort();
 
@@ -382,13 +378,11 @@ public class TestJ2clPluginMojo extends AbstractJ2clPluginMojo {
                 Path htmlPath = outputJsPath.resolveSibling(
                         outputJsPath.getFileName().toString().replace(".js", ".html"));
 
-                if (!Files.exists(htmlPath)) {
-                    buildLog.warn("HTML file not found for test: " + testClass);
-                    continue;
-                }
+                requireTestArtifact(htmlPath, testClass);
+                requireTestArtifact(outputJsPath, testClass);
 
                 Path relativePath = Paths.get(webappDirectory).relativize(htmlPath);
-                String url = "http://localhost:" + port + "/" + relativePath.toString().replace(File.separator, "/");
+                String url = "http://127.0.0.1:" + port + "/" + relativePath.toString().replace(File.separator, "/");
 
                 buildLog.info("Test started: " + testClass);
                 buildLog.info("Fetching " + url);
@@ -406,9 +400,9 @@ public class TestJ2clPluginMojo extends AbstractJ2clPluginMojo {
                     if (!isSuccess(driver)) {
                         analyzeLog(driver, buildLog);
                         failedTests.put(testClass, generatedTest);
-                        buildLog.error("Test failed: " + testClass);
+                        buildLog.error("Test failed: " + testClass + testCounts(driver));
                     } else {
-                        buildLog.info("Test passed: " + testClass);
+                        buildLog.info("Test passed: " + testClass + testCounts(driver));
                     }
                 } catch (Exception ex) {
                     failedTests.put(testClass, generatedTest);
@@ -436,6 +430,13 @@ public class TestJ2clPluginMojo extends AbstractJ2clPluginMojo {
             throw new MojoFailureException("At least one test failed");
         }
         } // try (testBuildContext)
+    }
+
+    static void requireTestArtifact(Path file, String testClass) throws MojoExecutionException {
+        if (!Files.isRegularFile(file) || !Files.isReadable(file)) {
+            throw new MojoExecutionException("Required artifact for discovered test " + testClass
+                    + " is missing or unreadable: " + file);
+        }
     }
 
     private List<SourceFile> collectJsSources(Path outputDir, TestReactorDependency testDep,
@@ -470,10 +471,54 @@ public class TestJ2clPluginMojo extends AbstractJ2clPluginMojo {
 
         // jsZips provide pre-compiled JS (jre runtime, bootstrap, junit-runtime, closure-test)
         for (File jsZip : config.getJsZip()) {
-            inputs.addAll(SourceFile.fromZipFile(jsZip.toPath().toString(), Charset.defaultCharset()));
+            inputs.addAll(FileUtils.readJsZip(jsZip.toPath(), Charset.defaultCharset()));
         }
 
         return inputs;
+    }
+
+    /**
+     * Publishes the static resources of the tested module and of its dependencies next to the test pages, as the
+     * build goal publishes them next to the application script, so that a test can fetch them.
+     */
+    private void copyPublicResources(Path outputDir, TestReactorDependency testDep, List<Dependency> allDeps,
+                                     Path target) throws IOException {
+        List<String> keys = new ArrayList<>();
+        keys.add(testDep.key());
+        allDeps.forEach(dep -> keys.add(dep.key()));
+        for (String key : keys) {
+            Path unzipped = outputDir.resolve(key).resolve("unzipped");
+            if (!Files.isDirectory(unzipped)) {
+                continue;
+            }
+            try (Stream<Path> walk = Files.walk(unzipped)) {
+                for (Path file : (Iterable<Path>) walk.filter(Files::isRegularFile)::iterator) {
+                    Path published = publicResourcePath(unzipped.relativize(file));
+                    if (published != null) {
+                        Path copy = target.resolve(published.toString());
+                        Files.createDirectories(copy.getParent());
+                        Files.copy(file, copy, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Returns where a file of a module is published, relative to the scripts: what follows its {@code public}
+     * directory or {@code META-INF/resources}; {@code null} for a file that is not a static resource.
+     */
+    static Path publicResourcePath(Path path) {
+        for (int i = 0; i < path.getNameCount() - 1; i++) {
+            if (PUBLIC.equals(path.getName(i))) {
+                return path.subpath(i + 1, path.getNameCount());
+            }
+        }
+        Path resources = META_INF.resolve("resources");
+        if (path.startsWith(resources) && path.getNameCount() > resources.getNameCount()) {
+            return path.subpath(resources.getNameCount(), path.getNameCount());
+        }
+        return null;
     }
 
     private void collectJsFromOutputDir(Path outputDir, String depKey, String outputType,
@@ -510,6 +555,11 @@ public class TestJ2clPluginMojo extends AbstractJ2clPluginMojo {
             throw new MojoExecutionException("Failed to transpile test dependencies", e);
         }
 
+        if (testChunks) {
+            compileClosureTestsChunked(testDep, buildLog, buildConfig, generatedTests, bytecodeOutput, outputDir, allDeps);
+            return;
+        }
+
         for (String generatedTest : generatedTests) {
             String testFilePathWithoutSuffix = generatedTest.substring(0, generatedTest.length() - 3);
             String testClass = testFilePathWithoutSuffix.replace("/", ".");
@@ -517,10 +567,7 @@ public class TestJ2clPluginMojo extends AbstractJ2clPluginMojo {
             buildLog.info("Compiling test: " + testClass);
 
             Path testSuiteFile = bytecodeOutput.resolve(testFilePathWithoutSuffix + ".testsuite");
-            if (!Files.exists(testSuiteFile)) {
-                buildLog.warn("Test suite file not found: " + testSuiteFile);
-                continue;
-            }
+            requireTestArtifact(testSuiteFile, testClass);
 
             try {
                 Path tmpDir = Files.createTempDirectory("j2cl-test-" + testClass);
@@ -536,7 +583,7 @@ public class TestJ2clPluginMojo extends AbstractJ2clPluginMojo {
                 collectDependencyExterns(outputDir, testDep, allDeps, externs);
                 CompilerOptions options = createClosureOptions(testScriptFilename);
 
-                Compiler compiler = new Compiler();
+                Compiler compiler = new ClosureCompiler();
                 Result result = compiler.compile(externs, inputs, options);
 
                 if (!result.success) {
@@ -554,6 +601,83 @@ public class TestJ2clPluginMojo extends AbstractJ2clPluginMojo {
 
             } catch (IOException e) {
                 throw new MojoExecutionException("Failed to compile test: " + testClass, e);
+            }
+        }
+    }
+
+    /**
+     * Compiles every test in a single Closure run: one shared chunk with all common code and one
+     * small chunk per test that only starts that test's suite. Each test page loads both scripts.
+     */
+    private void compileClosureTestsChunked(TestReactorDependency testDep, BuildLog buildLog, BuildConfig buildConfig,
+                                            String[] generatedTests, Path bytecodeOutput,
+                                            Path outputDir, List<Dependency> allDeps) throws MojoExecutionException {
+        String base = initialScriptFilename.substring(0, initialScriptFilename.lastIndexOf(".js"));
+        String commonScriptFilename = base + "-common.js";
+        long started = System.nanoTime();
+        Path workDir = null;
+        try {
+            workDir = Files.createTempDirectory("j2cl-test-chunks");
+            Path emptyDir = Files.createDirectories(workDir.resolve("common"));
+            Path suitesDir = Files.createDirectories(workDir.resolve("suites"));
+
+            JSChunk common = new JSChunk("common");
+            for (SourceFile input : collectJsSources(outputDir, testDep, allDeps, emptyDir, buildConfig)) {
+                common.add(input);
+            }
+
+            List<JSChunk> chunks = new ArrayList<>();
+            chunks.add(common);
+            Map<JSChunk, String> chunkToTestClass = new java.util.LinkedHashMap<>();
+            for (String generatedTest : generatedTests) {
+                String testFilePathWithoutSuffix = generatedTest.substring(0, generatedTest.length() - 3);
+                String testClass = testFilePathWithoutSuffix.replace("/", ".");
+                Path testSuiteFile = bytecodeOutput.resolve(testFilePathWithoutSuffix + ".testsuite");
+                requireTestArtifact(testSuiteFile, testClass);
+                Path testJsFile = suitesDir.resolve(testFilePathWithoutSuffix + ".js");
+                Files.createDirectories(testJsFile.getParent());
+                Files.copy(testSuiteFile, testJsFile, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+
+                JSChunk chunk = new JSChunk("test" + chunkToTestClass.size());
+                chunk.add(SourceFile.fromFile(testJsFile.toString()));
+                chunk.addDependency(common);
+                chunks.add(chunk);
+                chunkToTestClass.put(chunk, testClass);
+            }
+
+            List<SourceFile> externs = loadExterns();
+            collectDependencyExterns(outputDir, testDep, allDeps, externs);
+            CompilerOptions options = createClosureOptions(commonScriptFilename);
+
+            buildLog.info("Compiling " + generatedTests.length + " test(s) in one Closure run");
+            Compiler compiler = new ClosureCompiler();
+            Result result = compiler.compileChunks(externs, chunks, options);
+            if (!result.success) {
+                for (JSError e : result.errors) {
+                    buildLog.error(e.toString());
+                }
+                throw new MojoExecutionException("Closure compilation of tests failed");
+            }
+
+            Path webapp = Paths.get(webappDirectory);
+            Path commonPath = webapp.resolve(commonScriptFilename);
+            Files.createDirectories(commonPath.getParent());
+            Files.writeString(commonPath, compiler.toSource(common), StandardCharsets.UTF_8);
+            String commonName = commonPath.getFileName().toString();
+
+            for (Map.Entry<JSChunk, String> entry : chunkToTestClass.entrySet()) {
+                Path outputJsPath = webapp.resolve(base + "-" + entry.getValue() + ".js");
+                Files.createDirectories(outputJsPath.getParent());
+                Files.writeString(outputJsPath, compiler.toSource(entry.getKey()), StandardCharsets.UTF_8);
+                generateTestHtml(outputJsPath, List.of(commonName, outputJsPath.getFileName().toString()));
+            }
+            buildLog.info(String.format("Compiled %d test(s) in %.1fs",
+                    generatedTests.length, (System.nanoTime() - started) / 1e9));
+        } catch (IOException e) {
+            throw new MojoExecutionException("Failed to compile tests", e);
+        } finally {
+            if (workDir != null) {
+                FileUtils.deleteDirectoryRecursive(workDir);
             }
         }
     }
@@ -596,10 +720,7 @@ public class TestJ2clPluginMojo extends AbstractJ2clPluginMojo {
             buildLog.info("Compiling WASM test harness: " + testClass);
 
             Path testSuiteFile = bytecodeOutput.resolve(testFilePathWithoutSuffix + ".testsuite");
-            if (!Files.exists(testSuiteFile)) {
-                buildLog.warn("Test suite file not found: " + testSuiteFile);
-                continue;
-            }
+            requireTestArtifact(testSuiteFile, testClass);
 
             try {
                 Path tmpDir = Files.createTempDirectory("j2cl-wasm-test-" + testClass);
@@ -625,13 +746,13 @@ public class TestJ2clPluginMojo extends AbstractJ2clPluginMojo {
                 List<SourceFile> inputs = new ArrayList<>();
                 collectJsFromDirectory(tmpDir, inputs);
                 for (File jsZip : buildConfig.getJsZip()) {
-                    inputs.addAll(SourceFile.fromZipFile(jsZip.toPath().toString(), Charset.defaultCharset()));
+                    inputs.addAll(FileUtils.readJsZip(jsZip.toPath(), Charset.defaultCharset()));
                 }
 
                 List<SourceFile> externs = loadExterns();
                 CompilerOptions options = createWasmTestClosureOptions(testScriptFilename);
 
-                Compiler compiler = new Compiler();
+                Compiler compiler = new ClosureCompiler();
                 Result result = compiler.compile(externs, inputs, options);
 
                 if (!result.success) {
@@ -744,6 +865,7 @@ public class TestJ2clPluginMojo extends AbstractJ2clPluginMojo {
         CompilationLevel level = CompilationLevel.fromString(compilationLevel);
         if (level != null) {
             level.setOptionsForCompilationLevel(options);
+            XtbResolver.applyDefaultMessageBundle(options, level);
         } else {
             CompilationLevel.BUNDLE.setOptionsForCompilationLevel(options);
         }
@@ -772,12 +894,30 @@ public class TestJ2clPluginMojo extends AbstractJ2clPluginMojo {
         return options;
     }
 
+    /** Replaces the template's single test script tag with one tag per script, in load order. */
+    static String renderTestHtml(String template, List<String> scriptFileNames) {
+        String scriptTag = "<script src='<TEST_SCRIPT>' type='text/javascript'></script>";
+        if (!template.contains(scriptTag)) {
+            throw new IllegalStateException("junit.html must contain " + scriptTag);
+        }
+        StringBuilder tags = new StringBuilder();
+        for (String name : scriptFileNames) {
+            if (tags.length() > 0) {
+                tags.append('\n');
+            }
+            tags.append(scriptTag.replace("<TEST_SCRIPT>", name));
+        }
+        return template.replace(scriptTag, tags.toString());
+    }
+
     private void generateTestHtml(Path outputJsPath, String testScriptFilename) throws IOException {
+        generateTestHtml(outputJsPath, List.of(Paths.get(testScriptFilename).getFileName().toString()));
+    }
+
+    private void generateTestHtml(Path outputJsPath, List<String> scriptFileNames) throws IOException {
         try (InputStream is = TestJ2clPluginMojo.class.getResourceAsStream("/junit.html");
              InputStreamReader reader = new InputStreamReader(is, StandardCharsets.UTF_8)) {
-            String template = CharStreams.toString(reader);
-            String jsFileName = Paths.get(testScriptFilename).getFileName().toString();
-            String html = template.replace("<TEST_SCRIPT>", jsFileName);
+            String html = renderTestHtml(CharStreams.toString(reader), scriptFileNames);
 
             Path htmlPath = outputJsPath.resolveSibling(
                     outputJsPath.getFileName().toString().replace(".js", ".html"));
@@ -846,6 +986,30 @@ public class TestJ2clPluginMojo extends AbstractJ2clPluginMojo {
 
     private static boolean isSuccess(WebDriver d) {
         return (Boolean) ((JavascriptExecutor) d).executeScript("return window.G_testRunner.isSuccess()");
+    }
+
+    /**
+     * Returns how many test methods the finished page ran, as a suffix for the result line: a test class that
+     * passes says nothing about the number of methods that were executed in the browser.
+     */
+    static String testCounts(WebDriver d) {
+        Object counts;
+        try {
+            counts = ((JavascriptExecutor) d).executeScript(
+                    "try { var r = window.G_testRunner.testCase.getResult();"
+                            + " return [r.runCount, r.totalCount, r.successCount]; } catch (e) { return null; }");
+        } catch (RuntimeException e) {
+            return "";
+        }
+        // The names are gone when the test was compiled with property renaming.
+        if (!(counts instanceof List<?> values) || values.size() != 3
+                || !values.stream().allMatch(Number.class::isInstance)) {
+            return "";
+        }
+        long run = ((Number) values.get(0)).longValue();
+        long total = ((Number) values.get(1)).longValue();
+        long passed = ((Number) values.get(2)).longValue();
+        return " (" + run + " of " + total + " test methods run, " + passed + " passed)";
     }
 
     private static boolean isFinished(WebDriver d) {

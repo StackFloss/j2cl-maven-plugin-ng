@@ -93,14 +93,38 @@ Transpiles test Java sources to JavaScript and runs them in a headless browser.
 Watch mode — monitors source files for changes and automatically rebuilds the project.
 
 - **Phase**: not bound to any phase (invoked manually)
-- **Dependency resolution**: `COMPILE_PLUS_RUNTIME`
+- **Dependency resolution**: `COMPILE_PLUS_RUNTIME` (collection only)
 - Watches all source directories, including reactor modules
-- 200ms debounce before triggering a rebuild
+- Uses native file events on macOS (FSEvents, through [directory-watcher](https://github.com/gmethvin/directory-watcher)),
+  where the JDK watch service polls; if they are unavailable it falls back to polling with a warning
+- Builds once no file has changed for 200ms, so a checkout or "save all" ends up in one rebuild
+- Edits made during the initial compilation are rebuilt right after it
 - Uses `SIMPLE_OPTIMIZATIONS` and enables sourcemaps by default
 
 ```bash
 mvn j2cl:watch
 ```
+
+In a multi-module build, run it from the root. It runs once (it is an aggregator) and watches every
+application in the reactor: each non-`pom` module that declares the plugin in its `<build><plugins>`
+(modules where the plugin is only in `<pluginManagement>` are libraries). Each application uses its own
+plugin configuration, and a change in a shared module rebuilds every application that depends on it.
+Use `-pl` to restrict the reactor:
+
+```bash
+mvn j2cl:watch -P showcase
+mvn j2cl:watch -pl app
+```
+
+Nothing has to be installed or compiled first: reactor modules are compiled from their sources, and only
+external dependencies are resolved from repositories. The exception is a reactor module used as a `provided`
+dependency, such as an annotation processor, which runs from its build output (`target/classes` or its jar),
+so compile it once before starting watch.
+
+Watch picks up edits to files and new Java packages in the source and resource directories that exist when it
+starts. Restart it after adding a source or resource directory, a module, or after changing a `pom.xml`.
+A watched directory that is deleted is no longer watched, even when it is created again: watch warns about it,
+and fails once no watched directory is left.
 
 ---
 
@@ -138,7 +162,7 @@ Sources
   └─> WasmFinalTask       — assemble output (.wasm, imports.js, public/ resources)
 ```
 
-Tasks run in parallel on virtual threads (Java 21+). Results are cached — subsequent builds skip tasks that have a `.success` marker.
+Tasks run in parallel on virtual threads (Java 21+). Each dependency's `.success` marker records completed stages and their configuration fingerprints. Cached stages are reused only when their inputs and relevant settings match. Changes to reactor sources invalidate dependent modules; changes to Closure settings rebuild the JavaScript output while retaining compatible Java transpilation results. Markers from older plugin versions without configuration fingerprints are rebuilt automatically on first use.
 
 ---
 
@@ -179,8 +203,21 @@ Tasks run in parallel on virtual threads (Java 21+). Results are cached — subs
 | `webdriver` | `htmlunit` | — | Browser driver: `htmlunit` or `chrome` |
 | `checkAssertions` | `true` | — | Enable assertion checks |
 | `testTimeout` | `60` | `j2cl.test.timeout` | Test timeout in seconds |
+| `testChunks` | `true` | `j2cl.test.chunks` | Compile all tests in one Closure run (see below); `false` compiles each test class separately |
 | `skipTests` | `false` | `skipTests` | Skip test execution (compilation still runs) |
 | `skip` | `false` | `maven.test.skip` | Skip the test goal entirely |
+
+#### Test compilation
+
+By default the `test` goal compiles every discovered test class in **one** Closure Compiler run
+split into chunks: `test-common.js` holds all shared code (JRE, dependencies, test classes) and each
+`test-<TestClass>.js` only starts that class's test suite. Each test still runs on its own page,
+which loads both scripts. Parsing and optimization happen once instead of once per test class, which
+matters most with `ADVANCED_OPTIMIZATIONS`: a suite of 82 test classes went from about 41 minutes
+to under a minute of Closure compilation.
+
+Set `testChunks` to `false` (or pass `-Dj2cl.test.chunks=false`) to compile each test class in its
+own Closure run, as earlier versions did.
 
 ### `watch` Parameters
 
@@ -329,13 +366,56 @@ Auto-detect XTB file by locale:
 
 ### Annotation Processors with Arguments
 
+All `defines` are also passed to annotation processors as `-Akey=value` options,
+available through `processingEnv.getOptions()`. Keys are preserved and values are
+converted to strings, including booleans and numbers. Explicit
+`annotationProcessorsArgs` override matching defines for APT only.
+
 ```xml
 <configuration>
+    <defines>
+        <goog.LOCALE>fr</goog.LOCALE>
+    </defines>
     <annotationProcessorsArgs>
         <optionName>my-option</optionName>
     </annotationProcessorsArgs>
 </configuration>
 ```
+
+Here the processor receives `goog.LOCALE=fr` and `optionName=my-option`.
+Changing the effective APT options invalidates generated sources and downstream
+compilation caches in build, test and watch mode.
+
+This applies to processors executed by the J2CL plugin. In `IGNORE_MAVEN` mode,
+Maven's own processors take their options from `maven-compiler-plugin`.
+
+### Resources Available to Annotation Processors
+
+The plugin prepares APT resource inputs from each reactor project's effective Maven model,
+including resource includes/excludes, filtering, filter files, encoding and `targetPath`.
+It uses the Maven filtering library and a separate cache directory, so resource preparation
+also works before the normal `process-resources` phase without reading stale `target/classes`.
+Custom resource generators must run and register their output roots before J2CL processing.
+
+For test APT, the current project's test resources enrich its main resources. Test files
+win when both define the same output path. These project resources precede dependency
+resources. Reactor dependencies contribute their own main resources; their test resources
+are included only through an explicitly selected test artifact such as a `test-jar`.
+External dependencies contribute their original packaged resources without applying the
+consumer's filtering configuration again.
+
+Prepared directories and original dependency artifacts are exposed through the processor
+loader and `Filer.getResource(ANNOTATION_PROCESSOR_PATH, ...)`. Resource-only directories
+are kept out of Turbine's compilation classpath. Turbine 0.14.0 does not support Filer's
+`SOURCE_PATH`; processors must tolerate unsupported locations and read `FileObject`
+streams/readers rather than require physical files. Resources generated by another
+processor in the same invocation must be read through supported output locations once
+available in the processing rounds.
+
+Resource contents, selection/filtering settings, properties, filter files and dependency
+artifact contents participate in cache invalidation. Watch monitors resource roots,
+filter files and dependency artifacts, including root deletion/recreation. Restart watch
+after a POM change to reload the effective Maven model; the plugin reports this requirement.
 
 ### JsInterop — Java Class Example
 
@@ -458,7 +538,7 @@ target/my-project-1.0/
 └── my-project/
     ├── my-project.wasm                ← compiled WASM binary
     ├── my-project.wasm.map            ← source maps
-    ├── my-project.imports.js          ← generated import bindings (Closure style)
+    ├── my-project.imports.js          ← standalone ES module with import bindings
     ├── my-project.module.js           ← ES module loader
     └── my-project.symbols             ← debug symbols
 ```
@@ -467,42 +547,21 @@ Static resources (HTML, CSS, images) should be placed in a `public/` directory i
 
 ### Loading WASM from HTML
 
-The generated `imports.js` uses Closure Library (`goog.require`). For standalone use without Closure Library, provide imports inline:
+The generated loader includes the JRE import bindings and resolves the WASM URL relative to itself:
 
 ```html
-<script>
-async function loadWasm() {
-    const importObj = {
-        'WebAssembly': WebAssembly,
-        'imports': {
-            // JRE support (required by j2cl runtime)
-            'Error': Error,
-            'Error.constructor': () => new Error(),
-            'j2wasm.ExceptionUtils.getJavaThrowable': (e) => e?.['__j2wasm$exception'] ?? null,
-            'j2wasm.ExceptionUtils.setJavaThrowable': (e, t) => {
-                if (e instanceof Object) { try { e['__j2wasm$exception'] = t; } catch(ex) {} }
-            },
-            'j2wasm.ExceptionUtils.isError': (obj) => obj instanceof Error,
-            'j2wasm.EqualityUtils.isSame': (a, b) => Object.is(a, b) || (a == null && b == null),
-            // ... more imports depending on what Java APIs you use
-        }
-    };
+<script type="module">
+import { instantiate } from './my-project/my-project.module.js';
 
-    // builtins and importedStringConstants are compile options (3rd argument)
-    const compileOpts = { builtins: ['js-string'], importedStringConstants: "'" };
-    const { instance } = await WebAssembly.instantiateStreaming(
-        fetch('./my-project/my-project.wasm'), importObj, compileOpts
-    );
-
-    // Call exported Java methods
-    console.log(instance.exports.add(2, 3));       // 5
-    console.log(instance.exports.multiply(4, 7));  // 28
-}
-loadWasm();
+const instance = await instantiate();
+console.log(instance.exports.add(2, 3));       // 5
+console.log(instance.exports.multiply(4, 7));  // 28
 </script>
 ```
 
-**Important:** `builtins` and `importedStringConstants` must be passed as the **third argument** (compile options) to `WebAssembly.instantiateStreaming`, not mixed into the import object. The `wasm:js-string` builtin module is provided by the browser engine (Chrome 130+, Firefox 128+, Safari 18.2+) and handles string operations directly in the WASM runtime without JS boundary crossing.
+The loader passes `builtins` and `importedStringConstants` as compile options to
+`WebAssembly.instantiateStreaming`. Serve the output over HTTP with the `.wasm`
+file's content type set to `application/wasm`.
 
 ### WASM → JS Callbacks
 
@@ -650,6 +709,11 @@ The plugin automatically replaces certain dependencies for J2CL compatibility:
 | `com.google.gwt:gwt-user` | _(excluded)_ |
 | `com.google.gwt:gwt-dev` | _(excluded)_ |
 | `com.google.gwt:gwt-servlet` | _(excluded)_ |
+| `org.kie.j2cl.tools:jre` | _(excluded)_ |
+| `org.kie.j2cl.tools:gwt-internal-annotations` | _(excluded)_ |
+
+The last two are the J2CL runtime that `jsinterop-base` was built with; the plugin supplies its own
+(`jreJar`, `internalAnnotationsJar`).
 
 ---
 
@@ -757,10 +821,28 @@ If you find a bug or have a feature request, please [open an issue](https://gith
 
 ## Releasing
 
-To publish a release to Maven Central:
+Pushing a tag `r<version>` publishes that version of the plugin to Maven Central:
 
 ```bash
-mvn clean deploy -Prelease
+git tag r0.25.0
+git push origin r0.25.0
+```
+
+The [release workflow](.github/workflows/release.yml) takes the version from the tag, so the POMs stay at
+`9999-SNAPSHOT`. It runs the plugin's unit tests, signs the artifacts and publishes them without a manual step
+in the Central Portal; a published version cannot be removed or replaced. The workflow needs these repository
+secrets:
+
+| Secret | Value |
+|--------|-------|
+| `CENTRAL_USERNAME`, `CENTRAL_PASSWORD` | A user token of the Central Portal |
+| `GPG_PRIVATE_KEY` | The armored private key: `gpg --armor --export-secret-keys <key id>` |
+| `GPG_PASSPHRASE` | The passphrase of that key |
+
+To publish from a local machine instead, set the version and run:
+
+```bash
+mvn clean deploy -Prelease -pl plugin
 ```
 
 The `release` profile activates:

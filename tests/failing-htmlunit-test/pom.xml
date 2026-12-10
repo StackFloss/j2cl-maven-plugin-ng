@@ -6,16 +6,14 @@
     <parent>
         <groupId>org.treblereel.j2cl.plugin.tests</groupId>
         <artifactId>j2cl-plugin-tests</artifactId>
-        <version>0.24.1</version>
+        <version>9999-SNAPSHOT</version>
     </parent>
 
     <artifactId>failing-htmlunit-test</artifactId>
     <name>Test: Failing Test (Expected)</name>
+    <!-- Not a module of the tests reactor: this build has to fail. FailingTestIntegrationTest runs it on its own
+         and checks that j2cl:test reports the failing test and fails the build. -->
     <description>Validates test failure detection and error reporting</description>
-
-    <properties>
-        <maven.test.skip>true</maven.test.skip>
-    </properties>
 
     <dependencies>
         <dependency>
@@ -48,7 +46,7 @@
             <plugin>
                 <groupId>org.treblereel.j2cl.plugin</groupId>
                 <artifactId>j2cl-maven-plugin</artifactId>
-                <version>0.24.1</version>
+                <version>9999-SNAPSHOT</version>
                 <executions>
                     <execution>
                         <goals>
@@ -56,10 +54,6 @@
                         </goals>
                     </execution>
                 </executions>
-                <configuration>
-                    <!-- This test is expected to fail; skip by default, run manually with -DskipTests=false -->
-                    <skipTests>true</skipTests>
-                </configuration>
             </plugin>
         </plugins>
     </build>

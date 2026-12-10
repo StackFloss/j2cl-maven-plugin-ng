@@ -22,12 +22,13 @@ import jsinterop.annotations.JsType;
 @JsType
 public class App {
     public static void main() {
-        getData("publicfile.js").then(data -> alert(data), err -> alert("fail!"));
-        getData("metainfresourcesfile.js").then(data -> alert(data), err -> alert("fail!"));
-        getData("ignoredfile.js").then(data -> alert("fail!"), err -> alert("success, file missing"));
+        getData("publicfile.js").then(data -> report(data), err -> report("fail!"));
+        getData("metainfresourcesfile.js").then(data -> report(data), err -> report("fail!"));
+        getData("ignoredfile.js").then(data -> report("fail!"), err -> report("success, file missing"));
     }
-    private static Promise<Object> alert(Object data) {
-        DomGlobal.alert(data);
+    // Not an alert: the application also starts in the test pages, where an open alert stops the browser.
+    private static Promise<Object> report(Object data) {
+        DomGlobal.console.log(data);
         return Promise.resolve(data);
     }
     public static Promise<String> getData(String path) {

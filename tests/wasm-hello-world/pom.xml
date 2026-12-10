@@ -5,7 +5,7 @@
     <parent>
         <groupId>org.treblereel.j2cl.plugin.tests</groupId>
         <artifactId>j2cl-plugin-tests</artifactId>
-        <version>0.24.1</version>
+        <version>9999-SNAPSHOT</version>
     </parent>
 
     <artifactId>wasm-hello-world</artifactId>
@@ -17,7 +17,7 @@
             <plugin>
                 <groupId>org.treblereel.j2cl.plugin</groupId>
                 <artifactId>j2cl-maven-plugin</artifactId>
-                <version>0.24.1</version>
+                <version>9999-SNAPSHOT</version>
                 <executions>
                     <execution>
                         <id>compile</id>
@@ -30,8 +30,7 @@
                     <backend>WASM</backend>
                     <compilationLevel>BUNDLE</compilationLevel>
                     <wasmEntryPoints>
-                        <wasmEntryPoint>example.wasm.HelloWasm#add</wasmEntryPoint>
-                        <wasmEntryPoint>example.wasm.HelloWasm#multiply</wasmEntryPoint>
+                        <wasmEntryPoint>example.wasm.HelloWasm#*</wasmEntryPoint>
                     </wasmEntryPoints>
                 </configuration>
             </plugin>

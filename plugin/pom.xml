@@ -7,11 +7,10 @@
     <parent>
         <groupId>org.treblereel.j2cl.plugin</groupId>
         <artifactId>parent</artifactId>
-        <version>0.24.1</version>
+        <version>9999-SNAPSHOT</version>
     </parent>
 
     <artifactId>j2cl-maven-plugin</artifactId>
-    <version>0.24.1</version>
     <packaging>maven-plugin</packaging>
     <name>J2CL Maven Plugin</name>
     <description>Maven plugin for transpiling Java to JavaScript/WASM using J2CL and Google Closure Compiler</description>
@@ -22,14 +21,17 @@
         <maven.compiler.target>21</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 
+        <maven.install.skip>false</maven.install.skip>
+
         <j2cl.version>v20260906-1</j2cl.version>
         <j2cl.base.version>v20260527-1</j2cl.base.version>
-        <closure.compiler.unshaded.version>v20260811</closure.compiler.unshaded.version>
+        <closure.compiler.unshaded.version>v20261026</closure.compiler.unshaded.version>
 
         <maven.version>3.9.16</maven.version>
         <maven-plugin-annotations.version>3.15.2</maven-plugin-annotations.version>
         <maven-resolver-api.version>1.9.27</maven-resolver-api.version>
         <turbine.version>0.14.0</turbine.version>
+        <directory-watcher.version>0.19.1</directory-watcher.version>
         <plexus-utils.version>3.6.2</plexus-utils.version>
         <protobuf.version>4.36.1</protobuf.version>
         <junit-jupiter.version>5.14.4</junit-jupiter.version>
@@ -39,6 +41,17 @@
     </properties>
 
     <dependencies>
+        <dependency>
+            <!-- Native file events on macOS, where the JDK WatchService polls every two seconds. -->
+            <groupId>io.methvin</groupId>
+            <artifactId>directory-watcher</artifactId>
+            <version>${directory-watcher.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.maven.shared</groupId>
+            <artifactId>maven-filtering</artifactId>
+            <version>3.5.0</version>
+        </dependency>
         <dependency>
             <groupId>org.apache.maven</groupId>
             <artifactId>maven-core</artifactId>

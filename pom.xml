@@ -5,7 +5,7 @@
 
     <groupId>org.treblereel.j2cl.plugin</groupId>
     <artifactId>parent</artifactId>
-    <version>0.24.1</version>
+    <version>9999-SNAPSHOT</version>
     <packaging>pom</packaging>
 
     <name>J2CL Maven Plugin</name>

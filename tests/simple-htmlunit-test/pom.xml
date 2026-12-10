@@ -6,7 +6,7 @@
     <parent>
         <groupId>org.treblereel.j2cl.plugin.tests</groupId>
         <artifactId>j2cl-plugin-tests</artifactId>
-        <version>0.24.1</version>
+        <version>9999-SNAPSHOT</version>
     </parent>
 
     <artifactId>simple-htmlunit-test</artifactId>
@@ -44,12 +44,22 @@
             <plugin>
                 <groupId>org.treblereel.j2cl.plugin</groupId>
                 <artifactId>j2cl-maven-plugin</artifactId>
-                <version>0.24.1</version>
+                <version>9999-SNAPSHOT</version>
                 <executions>
                     <execution>
                         <goals>
                             <goal>test</goal>
                         </goals>
+                    </execution>
+                    <!-- Same tests with one Closure compilation per test class instead of shared chunks -->
+                    <execution>
+                        <id>per-test-compilation</id>
+                        <goals>
+                            <goal>test</goal>
+                        </goals>
+                        <configuration>
+                            <testChunks>false</testChunks>
+                        </configuration>
                     </execution>
                 </executions>
             </plugin>
