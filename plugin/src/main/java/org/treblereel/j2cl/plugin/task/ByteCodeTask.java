@@ -182,8 +182,10 @@ public class ByteCodeTask extends TaskInput {
         buildContext.getConfig().annotationProcessorsArgs().forEach((key, value) ->
                 javacOpts.add("-A" + key + "=" + value));
 
-        doCompile(sources, moduleDependencies, annotationProcessorJars,
-                annotationProcessorNames, javacOpts, output);
+        // A processor can be declared both in annotationProcessorPaths and as a provided dependency. javac runs
+        // it once per -processor entry, and the second instance fails to recreate the files the first one wrote.
+        doCompile(sources, moduleDependencies, annotationProcessorJars.stream().distinct().toList(),
+                annotationProcessorNames.stream().distinct().toList(), javacOpts, output);
 
         buildContext.addXtbSearchPath(outputPath());
     }

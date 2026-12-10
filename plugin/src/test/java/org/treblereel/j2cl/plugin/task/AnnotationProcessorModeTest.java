@@ -153,6 +153,52 @@ class AnnotationProcessorModeTest {
         }
     }
 
+    /**
+     * patternfly-java's showcase declares its processors both in annotationProcessorPaths and as provided
+     * dependencies. javac runs a processor once per -processor entry, and the second instance fails to recreate
+     * the files that the first one wrote.
+     */
+    @Test
+    void runsAProcessorDeclaredTwiceOnce() throws Exception {
+        MavenProject app = project("app");
+        Path provided = Files.createDirectories(directory.resolve("provided"));
+        Path service = provided.resolve("META-INF/services/javax.annotation.processing.Processor");
+        Files.createDirectories(service.getParent());
+        Files.writeString(service, "example.ProvidedProcessor\n");
+        var artifact = new DefaultArtifact("example", "processor", "1", "provided", "jar", null,
+                new DefaultArtifactHandler("jar"));
+        artifact.setFile(provided.toFile());
+        app.setDependencyArtifacts(Set.of(artifact));
+        ArtifactResolver resolver = new ArtifactResolver(app, null, List.of(), null,
+                session(app), null, Map.of(), LOG, false) {
+            @Override
+            public java.util.Collection<org.treblereel.j2cl.plugin.model.Dependency> getDependencies(
+                    org.apache.maven.artifact.Artifact ignored) {
+                return List.of();
+            }
+        };
+        List<List<String>> compiled = new java.util.ArrayList<>();
+        try (BuildContext context = context(app, resolver, false,
+                List.of(new AptPath(provided.toFile(), List.of("example.ProvidedProcessor"))))) {
+            new ByteCodeTask(new ReactorDependency(app, resolver), context, LOG) {
+                @Override
+                protected TaskOutput input(java.util.Collection<org.treblereel.j2cl.plugin.model.Dependency> deps,
+                                           OutputTypes type) {
+                    return new TaskOutput(List.of());
+                }
+
+                @Override
+                protected void doCompile(List<String> sources, Set<String> modules, List<String> jars,
+                                         List<String> names, List<String> opts, File output) {
+                    compiled.add(names);
+                    compiled.add(jars);
+                }
+            }.process();
+        }
+        assertEquals(List.of("example.ProvidedProcessor"), compiled.get(0));
+        assertEquals(1, compiled.get(1).stream().filter(provided.toString()::equals).count(), compiled.get(1)::toString);
+    }
+
     private MavenProject project(String name) throws Exception {
         MavenProject project = new MavenProject();
         project.setGroupId("example");
