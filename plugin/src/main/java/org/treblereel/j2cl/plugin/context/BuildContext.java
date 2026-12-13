@@ -5,6 +5,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -50,6 +51,30 @@ public class BuildContext implements AutoCloseable {
       return jarHashes.computeIfAbsent(version, key -> jar.getHash());
     }
     return dependency.getHash();
+  }
+
+  private volatile DependencyGraph dependencyGraph;
+
+  /** The dependency graph of the build about to run; set by {@link ReactorCacheInvalidation} before each build. */
+  public void setDependencyGraph(DependencyGraph dependencyGraph) {
+    this.dependencyGraph = dependencyGraph;
+  }
+
+  /**
+   * The jars a dependency compiles against, directly or transitively, by key, with the hash of each one's contents:
+   * read from the build's dependency graph and computed once per dependency per build.
+   */
+  public SortedMap<String, String> dependencyFingerprint(Dependency dependency) {
+    DependencyGraph graph = dependencyGraph;
+    if (graph == null) {
+      synchronized (this) {
+        if (dependencyGraph == null) {
+          dependencyGraph = DependencyGraph.collect(dependency);
+        }
+        graph = dependencyGraph;
+      }
+    }
+    return graph.jarFingerprint(dependency, this::dependencyHash);
   }
 
   private String compilerConfiguration() {

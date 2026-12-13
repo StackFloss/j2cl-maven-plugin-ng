@@ -352,8 +352,7 @@ public abstract class AbstractJ2clPluginMojo extends AbstractMojo {
                 project.addAdditionalSourcePath(xtbFile.toPath());
             }
 
-            ReactorCacheInvalidation.invalidate(
-                    project, buildContext.getOutputDirectory());
+            ReactorCacheInvalidation.invalidate(project, buildContext);
             process(project, buildContext, buildLog);
         }
     }

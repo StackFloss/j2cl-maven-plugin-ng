@@ -291,8 +291,7 @@ public class TestJ2clPluginMojo extends AbstractJ2clPluginMojo {
             return;
         }
 
-        ReactorCacheInvalidation.invalidate(
-                testDep, testBuildContext.getOutputDirectory());
+        ReactorCacheInvalidation.invalidate(testDep, testBuildContext);
         try {
             if (isWasm) {
                 TaskInputFactory.create(testDep, testBuildContext, OutputTypes.WASM_OPTIMIZED, buildLog)
