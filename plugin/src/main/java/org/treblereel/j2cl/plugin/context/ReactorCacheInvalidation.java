@@ -4,10 +4,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
-import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
 
@@ -15,7 +12,6 @@ import com.google.gson.Gson;
 import com.google.gson.JsonParseException;
 import org.treblereel.j2cl.plugin.model.BuildStatus;
 import org.treblereel.j2cl.plugin.model.Dependency;
-import org.treblereel.j2cl.plugin.model.ReactorDependency;
 import org.treblereel.j2cl.plugin.task.TaskInput;
 
 /** Invalidates changed inputs and their consumers before a cached root task can return. */
@@ -23,24 +19,26 @@ public final class ReactorCacheInvalidation {
     private ReactorCacheInvalidation() {
     }
 
-    public static Set<String> invalidate(ReactorDependency root, Path outputDirectory) {
-        return invalidate(root, outputDirectory, dependency -> false);
+    public static Set<String> invalidate(Dependency root, Path outputDirectory) {
+        return invalidate(DependencyGraph.collect(root), outputDirectory, dependency -> false);
     }
 
-    /** Invalidates a build's modules; dependencies in the shared cache are keyed by their contents, so never stale. */
-    public static Set<String> invalidate(ReactorDependency root, BuildContext buildContext) {
-        return invalidate(root, buildContext.getOutputDirectory(), buildContext::isShared);
+    /**
+     * Invalidates the build's changed modules and their consumers, and gives the build context the dependency graph
+     * collected to do so, for the stages that run next. Dependencies in the shared cache are keyed by their contents,
+     * so never stale.
+     */
+    public static Set<String> invalidate(Dependency root, BuildContext context) {
+        DependencyGraph graph = DependencyGraph.collect(root);
+        context.setDependencyGraph(graph);
+        return invalidate(graph, context.getOutputDirectory(), context::isShared);
     }
 
-    private static Set<String> invalidate(ReactorDependency root, Path outputDirectory, Predicate<Dependency> shared) {
-        Map<String, Dependency> modules = new LinkedHashMap<>();
-        Map<String, Set<String>> consumers = new HashMap<>();
-        collect(root, modules, consumers);
-
+    private static Set<String> invalidate(DependencyGraph graph, Path outputDirectory, Predicate<Dependency> shared) {
         Set<String> dirty = new LinkedHashSet<>();
-        for (Dependency module : modules.values()) {
+        for (Dependency module : graph.modules()) {
             if (!shared.test(module) && hasChanged(module, outputDirectory)) {
-                markConsumers(module.key(), consumers, dirty);
+                markConsumers(module.key(), graph, dirty);
             }
         }
         for (String key : dirty) {
@@ -52,17 +50,6 @@ public final class ReactorCacheInvalidation {
             }
         }
         return Set.copyOf(dirty);
-    }
-
-    private static void collect(Dependency module, Map<String, Dependency> modules,
-                                Map<String, Set<String>> consumers) {
-        if (modules.putIfAbsent(module.key(), module) != null) {
-            return;
-        }
-        for (Dependency dependency : module.getDependencies()) {
-            consumers.computeIfAbsent(dependency.key(), key -> new LinkedHashSet<>()).add(module.key());
-            collect(dependency, modules, consumers);
-        }
     }
 
     private static boolean hasChanged(Dependency module, Path outputDirectory) {
@@ -81,10 +68,10 @@ public final class ReactorCacheInvalidation {
         }
     }
 
-    private static void markConsumers(String key, Map<String, Set<String>> consumers, Set<String> dirty) {
+    private static void markConsumers(String key, DependencyGraph graph, Set<String> dirty) {
         if (dirty.add(key)) {
-            for (String consumer : consumers.getOrDefault(key, Set.of())) {
-                markConsumers(consumer, consumers, dirty);
+            for (String consumer : graph.consumers(key)) {
+                markConsumers(consumer, graph, dirty);
             }
         }
     }

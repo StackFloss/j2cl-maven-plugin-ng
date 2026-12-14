@@ -25,7 +25,6 @@ import org.treblereel.j2cl.plugin.context.SharedCache;
 import org.treblereel.j2cl.plugin.log.BuildLog;
 import org.treblereel.j2cl.plugin.model.BuildStatus;
 import org.treblereel.j2cl.plugin.model.Dependency;
-import org.treblereel.j2cl.plugin.model.JarDependency;
 
 import static org.treblereel.j2cl.plugin.utils.FileUtils.deleteDirectoryRecursive;
 
@@ -362,16 +361,10 @@ public abstract class TaskInput {
 
     /** The jars this stage compiles against, by key, with the hash of each one's contents. Empty for source preparation. */
     protected SortedMap<String, String> dependencyHashes() {
-        SortedMap<String, String> hashes = new TreeMap<>();
         if (getOutputTypes() == OutputTypes.UNZIPPED_DEPENDENCIES || getOutputTypes() == OutputTypes.STRIPPED_SOURCES) {
-            return hashes;
+            return new TreeMap<>();
         }
-        for (Dependency current : getFlattenDependencies()) {
-            if (current instanceof JarDependency) {
-                hashes.put(current.key(), buildContext.dependencyHash(current));
-            }
-        }
-        return hashes;
+        return buildContext.dependencyFingerprint(dependency);
     }
 
     protected List<Dependency> getFlattenDependencies() {
