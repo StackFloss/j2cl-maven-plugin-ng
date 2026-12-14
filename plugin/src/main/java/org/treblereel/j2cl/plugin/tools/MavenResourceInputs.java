@@ -118,10 +118,77 @@ public final class MavenResourceInputs {
         settings.put("project", List.of(project.getId(), String.valueOf(project.getName()),
                 String.valueOf(project.getDescription()), String.valueOf(project.getBasedir())));
         if (session != null) {
-            settings.put("userProperties", new TreeMap<>(session.getUserProperties()));
-            settings.put("systemProperties", new TreeMap<>(session.getSystemProperties()));
+            String references = filteredText(project, tests, session);
+            settings.put("userProperties", referenced(session.getUserProperties(), references));
+            settings.put("systemProperties", referenced(session.getSystemProperties(), references));
         }
         return new Gson().toJson(settings);
+    }
+
+    /**
+     * The session properties that filtering could substitute into a resource: those whose name appears in a filtered
+     * resource, in its file name, in a filter file, in a project property, or in the value of another property already
+     * kept. The session's other properties (environment variables, JVM details such as java.vm.compressedOopsMode)
+     * can't change a resource, and many of them differ from one Maven run or terminal to the next.
+     */
+    private static Map<String, String> referenced(java.util.Properties properties, String references) {
+        Map<String, String> result = new TreeMap<>();
+        if (references.isEmpty()) {
+            return result;
+        }
+        StringBuilder text = new StringBuilder(references);
+        boolean added = true;
+        while (added) {
+            added = false;
+            for (String name : properties.stringPropertyNames()) {
+                if (!result.containsKey(name) && text.indexOf(name) >= 0) {
+                    String value = properties.getProperty(name);
+                    result.put(name, value);
+                    text.append('\n').append(value);
+                    added = true;
+                }
+            }
+        }
+        return result;
+    }
+
+    /** The text filtering reads property references from; empty when no resource is filtered. */
+    private static String filteredText(MavenProject project, boolean tests, MavenSession session) {
+        StringBuilder text = new StringBuilder();
+        List<Resource> resources = new ArrayList<>(project.getResources());
+        if (tests) resources.addAll(project.getTestResources());
+        for (Resource resource : resources) {
+            if (!resource.isFiltering() || resource.getDirectory() == null) continue;
+            Path directory = Path.of(resource.getDirectory());
+            if (!Files.isDirectory(directory)) continue;
+            org.codehaus.plexus.util.DirectoryScanner scanner = new org.codehaus.plexus.util.DirectoryScanner();
+            scanner.setBasedir(directory.toFile());
+            if (!resource.getIncludes().isEmpty()) scanner.setIncludes(resource.getIncludes().toArray(String[]::new));
+            if (!resource.getExcludes().isEmpty()) scanner.setExcludes(resource.getExcludes().toArray(String[]::new));
+            scanner.scan();
+            for (String file : scanner.getIncludedFiles()) {
+                text.append(file).append('\n');
+                read(directory.resolve(file), text);
+            }
+        }
+        if (text.isEmpty()) {
+            return "";
+        }
+        for (Path filter : filterPaths(project, tests, session)) {
+            read(filter, text);
+        }
+        project.getProperties().forEach((name, value) -> text.append('\n').append(value));
+        return text.toString();
+    }
+
+    private static void read(Path file, StringBuilder text) {
+        if (!Files.isRegularFile(file)) return;
+        try {
+            // ISO-8859-1 maps every byte to a character, so any encoding's ASCII property names still match.
+            text.append(Files.readString(file, java.nio.charset.StandardCharsets.ISO_8859_1)).append('\n');
+        } catch (IOException e) {
+            throw new java.io.UncheckedIOException("Unable to read resource " + file, e);
+        }
     }
 
     private static boolean flag(Xpp3Dom config, String name, boolean fallback, MavenProject project, MavenSession session) {
