@@ -1,12 +1,15 @@
 package org.treblereel.j2cl.plugin.tools;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.TreeMap;
 
 import com.google.gson.Gson;
@@ -20,6 +23,7 @@ import org.apache.maven.shared.filtering.DefaultMavenFileFilter;
 import org.apache.maven.shared.filtering.DefaultMavenResourcesFiltering;
 import org.apache.maven.shared.filtering.MavenFilteringException;
 import org.apache.maven.shared.filtering.MavenResourcesExecution;
+import org.codehaus.plexus.util.DirectoryScanner;
 import org.codehaus.plexus.util.xml.Xpp3Dom;
 import org.codehaus.plexus.util.xml.Xpp3DomUtils;
 import org.sonatype.plexus.build.incremental.DefaultBuildContext;
@@ -131,7 +135,7 @@ public final class MavenResourceInputs {
      * kept. The session's other properties (environment variables, JVM details such as java.vm.compressedOopsMode)
      * can't change a resource, and many of them differ from one Maven run or terminal to the next.
      */
-    private static Map<String, String> referenced(java.util.Properties properties, String references) {
+    private static Map<String, String> referenced(Properties properties, String references) {
         Map<String, String> result = new TreeMap<>();
         if (references.isEmpty()) {
             return result;
@@ -159,9 +163,10 @@ public final class MavenResourceInputs {
         if (tests) resources.addAll(project.getTestResources());
         for (Resource resource : resources) {
             if (!resource.isFiltering() || resource.getDirectory() == null) continue;
-            Path directory = Path.of(resource.getDirectory());
+            // Resolved as copy() resolves it, through setResourcesBaseDirectory.
+            Path directory = project.getBasedir().toPath().resolve(resource.getDirectory());
             if (!Files.isDirectory(directory)) continue;
-            org.codehaus.plexus.util.DirectoryScanner scanner = new org.codehaus.plexus.util.DirectoryScanner();
+            DirectoryScanner scanner = new DirectoryScanner();
             scanner.setBasedir(directory.toFile());
             if (!resource.getIncludes().isEmpty()) scanner.setIncludes(resource.getIncludes().toArray(String[]::new));
             if (!resource.getExcludes().isEmpty()) scanner.setExcludes(resource.getExcludes().toArray(String[]::new));
@@ -177,6 +182,9 @@ public final class MavenResourceInputs {
         for (Path filter : filterPaths(project, tests, session)) {
             read(filter, text);
         }
+        // Settings such as encoding, escapeString and delimiters are evaluated against the session too.
+        text.append('\n').append(configuration(project, false));
+        if (tests) text.append('\n').append(configuration(project, true));
         project.getProperties().forEach((name, value) -> text.append('\n').append(value));
         return text.toString();
     }
@@ -185,9 +193,9 @@ public final class MavenResourceInputs {
         if (!Files.isRegularFile(file)) return;
         try {
             // ISO-8859-1 maps every byte to a character, so any encoding's ASCII property names still match.
-            text.append(Files.readString(file, java.nio.charset.StandardCharsets.ISO_8859_1)).append('\n');
+            text.append(Files.readString(file, StandardCharsets.ISO_8859_1)).append('\n');
         } catch (IOException e) {
-            throw new java.io.UncheckedIOException("Unable to read resource " + file, e);
+            throw new UncheckedIOException("Unable to read resource " + file, e);
         }
     }
 
