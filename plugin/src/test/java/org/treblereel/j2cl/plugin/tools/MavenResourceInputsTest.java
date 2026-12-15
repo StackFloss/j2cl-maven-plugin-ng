@@ -9,8 +9,10 @@ import org.apache.maven.execution.DefaultMavenExecutionResult;
 import org.apache.maven.execution.MavenSession;
 import org.apache.maven.model.Build;
 import org.apache.maven.model.Model;
+import org.apache.maven.model.Plugin;
 import org.apache.maven.model.Resource;
 import org.apache.maven.project.MavenProject;
+import org.codehaus.plexus.util.xml.Xpp3Dom;
 import org.eclipse.aether.DefaultRepositorySystemSession;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -47,6 +49,34 @@ class MavenResourceInputsTest {
     void followsReferencesThroughProjectProperties() throws Exception {
         MavenProject project = project(true, "greeting=${greeting}");
         project.getProperties().setProperty("greeting", "${greeting.text}");
+        assertNotEquals(MavenResourceInputs.fingerprint(project, false, session("hello", "Non-zero based", "ttys001")),
+                MavenResourceInputs.fingerprint(project, false, session("goodbye", "Non-zero based", "ttys001")));
+    }
+
+    @Test
+    void tracksSessionPropertiesTheResourcesPluginConfigurationUses() throws Exception {
+        MavenProject project = project(true, "greeting=hello");
+        Plugin plugin = new Plugin();
+        plugin.setGroupId("org.apache.maven.plugins");
+        plugin.setArtifactId("maven-resources-plugin");
+        Xpp3Dom configuration = new Xpp3Dom("configuration");
+        Xpp3Dom encoding = new Xpp3Dom("encoding");
+        encoding.setValue("${res.enc}");
+        configuration.addChild(encoding);
+        plugin.setConfiguration(configuration);
+        project.getBuild().addPlugin(plugin);
+        MavenSession utf8 = session("hello", "Non-zero based", "ttys001");
+        utf8.getUserProperties().setProperty("res.enc", "UTF-8");
+        MavenSession latin1 = session("hello", "Non-zero based", "ttys001");
+        latin1.getUserProperties().setProperty("res.enc", "ISO-8859-1");
+        assertNotEquals(MavenResourceInputs.fingerprint(project, false, utf8),
+                MavenResourceInputs.fingerprint(project, false, latin1));
+    }
+
+    @Test
+    void readsARelativeResourceDirectoryFromTheProjectBasedir() throws Exception {
+        MavenProject project = project(true, "greeting=${greeting.text}");
+        project.getBuild().getResources().get(0).setDirectory("src/main/resources");
         assertNotEquals(MavenResourceInputs.fingerprint(project, false, session("hello", "Non-zero based", "ttys001")),
                 MavenResourceInputs.fingerprint(project, false, session("goodbye", "Non-zero based", "ttys001")));
     }
